@@ -213,7 +213,7 @@ fn receipt_envelope(witness: &TestKey, did: &str, seq: u64, id: &str, time: u64)
         "{{\"did\":\"{did}\",\"id\":\"{id}\",\"seq\":{seq},\"time\":{time},\"type\":\"receipt\",\"v\":0,\"witness\":\"{}\"}}",
         witness.public.multibase()
     );
-    sign_envelope(SignatureType::Receipt, &body, &[witness.clone()])
+    sign_envelope(SignatureType::Receipt, &body, std::slice::from_ref(witness))
 }
 
 #[test]
@@ -426,7 +426,7 @@ fn missing_or_late_anchor_fails_closed() {
         trusted_witnesses: vec![witness.public.multibase().to_owned()],
         anchor_threshold: 1,
     };
-    let err = verify_bytes(&[binding_env.clone()], &[], &config).unwrap_err();
+    let err = verify_bytes(std::slice::from_ref(&binding_env), &[], &config).unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotAnchored);
 
     let late_receipt = receipt_envelope(&witness, &did, 0, &binding_id, 200);
@@ -453,7 +453,7 @@ fn missing_pq_signature_is_rejected() {
     let keys = k0.strings();
     let next = commitment_for(&k1.strings());
     let body = canonical_record_body("binding", &did, 0, None, 10, &keys, Some(&next));
-    let envelope = sign_envelope(SignatureType::Binding, &body, &[k0.ed.clone()]);
+    let envelope = sign_envelope(SignatureType::Binding, &body, std::slice::from_ref(&k0.ed));
     let err = verify_bytes(&[envelope], &[], &VerifierConfig::default()).unwrap_err();
     assert_eq!(err.code(), ErrorCode::BadSignature);
 }

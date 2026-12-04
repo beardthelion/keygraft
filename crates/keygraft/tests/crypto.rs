@@ -9,7 +9,9 @@ use keygraft::keys::PublicKey;
 #[cfg(all(feature = "backend-aws-lc", feature = "backend-rustcrypto"))]
 use keygraft::registry::Algorithm;
 
+#[cfg(all(feature = "backend-aws-lc", feature = "backend-rustcrypto"))]
 const SEED: [u8; 32] = [7u8; 32];
+#[cfg(all(feature = "backend-aws-lc", feature = "backend-rustcrypto"))]
 const BODY: &[u8] = br#"{"created":1,"did":"did:key:zexample","keys":[],"next":"uEiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","prev":null,"seq":0,"type":"binding","v":0}"#;
 
 #[cfg(all(feature = "backend-aws-lc", feature = "backend-rustcrypto"))]

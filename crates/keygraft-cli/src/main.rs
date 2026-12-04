@@ -206,10 +206,12 @@ fn run(cli: Cli) -> Result<String, CliFailure> {
             &log,
             receipts.as_deref(),
             state.as_deref(),
-            cutoff,
-            witness,
-            anchor_threshold,
-            disable_alg,
+            CliVerifierConfig {
+                cutoff,
+                witnesses: witness,
+                anchor_threshold,
+                disabled_algorithm_tags: disable_alg,
+            },
             json,
         ),
         Commands::PolicyEval {
@@ -376,16 +378,26 @@ fn revoke(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
     Ok(format!("appended revocation to {}", log_path.display()))
 }
 
-fn verify_command(
-    log_path: &Path,
-    receipts_path: Option<&Path>,
-    state_path: Option<&Path>,
+struct CliVerifierConfig {
     cutoff: Option<u64>,
     witnesses: Vec<String>,
     anchor_threshold: usize,
     disabled_algorithm_tags: Vec<String>,
+}
+
+fn verify_command(
+    log_path: &Path,
+    receipts_path: Option<&Path>,
+    state_path: Option<&Path>,
+    cli_config: CliVerifierConfig,
     json_output: bool,
 ) -> Result<String, CliFailure> {
+    let CliVerifierConfig {
+        cutoff,
+        witnesses,
+        anchor_threshold,
+        disabled_algorithm_tags,
+    } = cli_config;
     let disabled_algorithms = disabled_algorithm_tags
         .iter()
         .map(|tag| Algorithm::from_tag(tag).map_err(CliFailure::keygraft))
@@ -578,12 +590,7 @@ fn write_keys_update(path: &Path, store: &KeyStore) -> Result<(), CliFailure> {
 
 fn read_log(path: &Path) -> Result<Vec<Vec<u8>>, CliFailure> {
     let raw = fs::read(path).map_err(io_usage)?;
-    if raw
-        .iter()
-        .skip_while(|byte| byte.is_ascii_whitespace())
-        .next()
-        == Some(&b'[')
-    {
+    if raw.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'[') {
         read_json_array_bytes_from(&raw)
     } else {
         Ok(vec![raw])

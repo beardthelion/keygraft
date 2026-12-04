@@ -54,7 +54,7 @@ struct VectorConfig {
 fn main() -> ExitCode {
     let args = Args::parse();
     match run(&args) {
-        Ok(failures) if failures == 0 => ExitCode::from(0),
+        Ok(0) => ExitCode::from(0),
         Ok(_) => ExitCode::from(1),
         Err(message) => {
             eprintln!("keygraft-check: {message}");

@@ -31,6 +31,11 @@ pub struct EvalResult {
 }
 
 impl Policy {
+    /// Validate policy parameters before evaluation.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PolicyError::PolicyInvalid` when `k` is zero, `min_q` exceeds `k`, or `allow` is empty.
     pub fn validate(&self) -> Result<(), PolicyError> {
         if self.k == 0 {
             return Err(PolicyError::PolicyInvalid("k must be nonzero".into()));
@@ -44,6 +49,12 @@ impl Policy {
         Ok(())
     }
 
+    /// Evaluate a policy against caller-verified signer metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PolicyError::PolicyInvalid` for invalid or contradictory inputs and
+    /// `PolicyError::PolicyUnmet` when the threshold is not satisfied.
     pub fn evaluate_verified(
         &self,
         signers: &[VerifiedSigner],

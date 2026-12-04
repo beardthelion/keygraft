@@ -326,7 +326,7 @@ impl<'a> Parser<'a> {
     fn parse_unicode_escape(&mut self) -> Result<char, Error> {
         let first = self.hex4()?;
         let scalar = if (0xd800..0xdc00).contains(&first) {
-            if self.text[self.pos..].as_bytes().get(..2) != Some(b"\\u") {
+            if self.text.as_bytes()[self.pos..].get(..2) != Some(b"\\u") {
                 return Err(bad("unpaired high surrogate"));
             }
             self.pos += 2;

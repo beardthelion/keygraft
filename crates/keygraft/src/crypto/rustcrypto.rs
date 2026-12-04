@@ -1,6 +1,5 @@
 use ed25519_dalek::{Signer as DalekSigner, SigningKey, VerifyingKey};
-use ml_dsa::{Keypair, SignatureEncoding, Signer, Verifier};
-use rand::RngCore;
+use ml_dsa::{Keypair, SignatureEncoding, Verifier};
 
 use super::{seed32, CryptoBackend, GeneratedKeypair};
 use crate::keys::PublicKey;
@@ -48,7 +47,8 @@ impl RustCryptoBackend {
 impl CryptoBackend for RustCryptoBackend {
     fn generate_keypair(&self, algorithm: Algorithm) -> Result<GeneratedKeypair, Error> {
         let mut secret_key = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut secret_key);
+        getrandom::getrandom(&mut secret_key)
+            .map_err(|_| Error::new(ErrorCode::BadEncoding, "system randomness failed"))?;
         let public_key = self.public_from_secret(algorithm, &secret_key)?;
         Ok(GeneratedKeypair {
             public_key,
