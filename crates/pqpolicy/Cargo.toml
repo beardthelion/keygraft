@@ -1,0 +1,18 @@
+[package]
+name = "pqpolicy"
+version = "0.1.0"
+description = "Threshold policy evaluator that counts quantum-resistant signers separately"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["serde"]
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "=1.0.228", optional = true, features = ["derive"] }
+
+[lints]
+workspace = true
