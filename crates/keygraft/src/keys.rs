@@ -131,6 +131,22 @@ impl RootDid {
         })
     }
 
+    pub fn from_key(key: &PublicKey) -> Result<Self, Error> {
+        if key.algorithm() != Algorithm::Ed25519 {
+            return Err(Error::new(
+                ErrorCode::BadDid,
+                "root did:key requires an Ed25519 key",
+            ));
+        }
+        let mut bytes = encode_varint(Algorithm::Ed25519.multicodec_code());
+        bytes.extend_from_slice(key.bytes());
+        let did = format!("did:key:z{}", bs58::encode(bytes).into_string());
+        Ok(Self {
+            did,
+            key: key.clone(),
+        })
+    }
+
     pub fn as_str(&self) -> &str {
         &self.did
     }

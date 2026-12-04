@@ -49,15 +49,7 @@ pub struct RecordBody {
 
 impl RecordBody {
     pub fn keys_json_bytes(&self) -> Vec<u8> {
-        let values = self
-            .keys
-            .iter()
-            .map(|key| JsonValue::String {
-                value: key.clone(),
-                span: 0..0,
-            })
-            .collect();
-        jcs::serialize(&JsonValue::Array { values, span: 0..0 })
+        key_list_json(&self.keys)
     }
 }
 
@@ -132,6 +124,125 @@ impl WitnessReceipt {
             sig: sigs[0].clone(),
         })
     }
+}
+
+pub fn key_list_json(keys: &[String]) -> Vec<u8> {
+    let values = keys
+        .iter()
+        .map(|key| JsonValue::String {
+            value: key.clone(),
+            span: 0..0,
+        })
+        .collect();
+    jcs::serialize(&JsonValue::Array { values, span: 0..0 })
+}
+
+pub fn commitment_for_keys(keys: &[String]) -> Commitment {
+    Commitment::from_data(&key_list_json(keys))
+}
+
+pub fn build_record_body(
+    record_type: SignatureType,
+    did: &str,
+    seq: u64,
+    prev: Option<&str>,
+    created: u64,
+    keys: &[String],
+    next: Option<&str>,
+) -> Vec<u8> {
+    let type_tag = match record_type {
+        SignatureType::Binding => "binding",
+        SignatureType::Rotation => "rotation",
+        SignatureType::Revocation => "revocation",
+        SignatureType::Receipt => "receipt",
+    };
+    let mut entries = vec![
+        integer_entry("created", created),
+        string_entry("did", did),
+        (
+            "keys".to_owned(),
+            JsonValue::Array {
+                values: keys
+                    .iter()
+                    .map(|key| JsonValue::String {
+                        value: key.clone(),
+                        span: 0..0,
+                    })
+                    .collect(),
+                span: 0..0,
+            },
+        ),
+    ];
+    if let Some(next) = next {
+        entries.push(string_entry("next", next));
+    }
+    entries.push((
+        "prev".to_owned(),
+        prev.map_or(JsonValue::Null { span: 0..0 }, |prev| JsonValue::String {
+            value: prev.to_owned(),
+            span: 0..0,
+        }),
+    ));
+    entries.push(integer_entry("seq", seq));
+    entries.push(string_entry("type", type_tag));
+    entries.push(integer_entry("v", 0));
+    jcs::serialize(&JsonValue::Object {
+        entries,
+        span: 0..0,
+    })
+}
+
+pub fn build_receipt_body(did: &str, seq: u64, id: &str, witness: &str, time: u64) -> Vec<u8> {
+    jcs::serialize(&JsonValue::Object {
+        entries: vec![
+            string_entry("did", did),
+            string_entry("id", id),
+            integer_entry("seq", seq),
+            integer_entry("time", time),
+            string_entry("type", "receipt"),
+            integer_entry("v", 0),
+            string_entry("witness", witness),
+        ],
+        span: 0..0,
+    })
+}
+
+pub fn build_envelope(body_bytes: &[u8], sigs: &[SigEntry]) -> Result<Vec<u8>, Error> {
+    let body = jcs::parse_strict(body_bytes)?;
+    let sig_values = sigs
+        .iter()
+        .map(|sig| JsonValue::Object {
+            entries: vec![string_entry("key", &sig.key), string_entry("sig", &sig.sig)],
+            span: 0..0,
+        })
+        .collect();
+    Ok(jcs::serialize(&JsonValue::Object {
+        entries: vec![
+            ("body".to_owned(), body),
+            (
+                "sigs".to_owned(),
+                JsonValue::Array {
+                    values: sig_values,
+                    span: 0..0,
+                },
+            ),
+        ],
+        span: 0..0,
+    }))
+}
+
+fn string_entry(name: &str, value: &str) -> (String, JsonValue) {
+    (
+        name.to_owned(),
+        JsonValue::String {
+            value: value.to_owned(),
+            span: 0..0,
+        },
+    )
+}
+
+fn integer_entry(name: &str, value: u64) -> (String, JsonValue) {
+    (name.to_owned(), JsonValue::Integer { value, span: 0..0 })
 }
 
 fn parse_outer(input: &[u8]) -> Result<(JsonValue, Vec<u8>, Vec<SigEntry>), Error> {

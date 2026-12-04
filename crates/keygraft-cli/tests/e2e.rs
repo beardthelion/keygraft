@@ -1,0 +1,132 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_keygraft"))
+}
+
+fn tempdir(name: &str) -> PathBuf {
+    let path =
+        std::env::temp_dir().join(format!("keygraft-cli-test-{name}-{}", std::process::id()));
+    if path.exists() {
+        fs::remove_dir_all(&path).unwrap();
+    }
+    fs::create_dir(&path).unwrap();
+    path
+}
+
+fn run_ok(dir: &Path, args: &[&str]) -> String {
+    let output = bin().current_dir(dir).args(args).output().unwrap();
+    assert!(
+        output.status.success(),
+        "args {args:?} failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn init_bind_rotate_revoke_verify_lifecycle() {
+    let dir = tempdir("lifecycle");
+    run_ok(&dir, &["init", "--keys", "keys.json"]);
+    let keys_mode = fs::metadata(dir.join("keys.json")).unwrap().permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(keys_mode.mode() & 0o777, 0o600);
+    }
+
+    run_ok(&dir, &["bind", "--keys", "keys.json", "--log", "log.json"]);
+    run_ok(
+        &dir,
+        &["rotate", "--keys", "keys.json", "--log", "log.json"],
+    );
+    let stdout = run_ok(&dir, &["verify", "log.json", "--json"]);
+    let output: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(output["valid"], true);
+    assert_eq!(output["revoked"], false);
+    assert_eq!(output["current_keys"].as_array().unwrap().len(), 2);
+
+    run_ok(
+        &dir,
+        &["revoke", "--keys", "keys.json", "--log", "log.json"],
+    );
+    let stdout = run_ok(&dir, &["verify", "log.json", "--json"]);
+    let output: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(output["valid"], true);
+    assert_eq!(output["revoked"], true);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn verify_failure_exits_one_with_stable_error_code() {
+    let dir = tempdir("failure");
+    fs::write(dir.join("bad.json"), "not json").unwrap();
+    let output = bin()
+        .current_dir(&dir)
+        .args(["verify", "bad.json", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(stdout["valid"], false);
+    assert_eq!(stdout["error_code"], "KG_BAD_ENCODING");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn policy_eval_reports_success_and_failure() {
+    let dir = tempdir("policy");
+    fs::write(
+        dir.join("policy.json"),
+        r#"{"k":1,"min_q":1,"allow":["ml-dsa-65"],"classical_cutoff":null}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("signers.json"),
+        r#"[{"id":"one","alg":"ml-dsa-65","is_qr":true}]"#,
+    )
+    .unwrap();
+    let stdout = run_ok(
+        &dir,
+        &[
+            "policy-eval",
+            "--policy",
+            "policy.json",
+            "--signers",
+            "signers.json",
+            "--now",
+            "100",
+            "--json",
+        ],
+    );
+    let output: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(output["valid"], true);
+    assert_eq!(output["counted_qr"], 1);
+
+    fs::write(
+        dir.join("signers.json"),
+        r#"[{"id":"one","alg":"ed25519","is_qr":false}]"#,
+    )
+    .unwrap();
+    let output = bin()
+        .current_dir(&dir)
+        .args([
+            "policy-eval",
+            "--policy",
+            "policy.json",
+            "--signers",
+            "signers.json",
+            "--now",
+            "100",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(stdout["error_code"], "KG_POLICY_UNMET");
+    fs::remove_dir_all(dir).unwrap();
+}

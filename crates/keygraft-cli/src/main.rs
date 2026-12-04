@@ -1,1 +1,620 @@
-fn main() {}
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use clap::{Parser, Subcommand};
+use keygraft::crypto::aws_lc::AwsLcBackend;
+use keygraft::crypto::{signing_bytes, CryptoBackend, SignatureType};
+use keygraft::keys::{PublicKey, RootDid};
+use keygraft::record::{
+    build_envelope, build_record_body, commitment_for_keys, Envelope, SigEntry,
+};
+use keygraft::registry::Algorithm;
+use keygraft::state::{InMemoryState, VerifierState};
+use keygraft::verify::{verify_log, VerifierConfig};
+use keygraft::{Error, ErrorCode};
+use pqpolicy::{Policy, PolicyError, VerifiedSigner};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+#[derive(Parser)]
+#[command(
+    name = "keygraft",
+    version,
+    about = "Post-quantum did:key pre-rotation tool"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    Init {
+        #[arg(long)]
+        keys: PathBuf,
+    },
+    Bind {
+        #[arg(long)]
+        keys: PathBuf,
+        #[arg(long)]
+        log: PathBuf,
+    },
+    Rotate {
+        #[arg(long)]
+        keys: PathBuf,
+        #[arg(long)]
+        log: PathBuf,
+    },
+    Revoke {
+        #[arg(long)]
+        keys: PathBuf,
+        #[arg(long)]
+        log: PathBuf,
+    },
+    Verify {
+        log: PathBuf,
+        #[arg(long)]
+        receipts: Option<PathBuf>,
+        #[arg(long)]
+        state: Option<PathBuf>,
+        #[arg(long)]
+        cutoff: Option<u64>,
+        #[arg(long)]
+        witness: Vec<String>,
+        #[arg(long, default_value_t = 0)]
+        anchor_threshold: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    PolicyEval {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        signers: PathBuf,
+        #[arg(long)]
+        now: u64,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug)]
+enum CliFailure {
+    Usage(String),
+    Coded { code: ErrorCode, message: String },
+}
+
+impl CliFailure {
+    fn keygraft(error: Error) -> Self {
+        Self::Coded {
+            code: error.code(),
+            message: error.message().to_owned(),
+        }
+    }
+
+    fn policy(error: PolicyError) -> Self {
+        match error {
+            PolicyError::PolicyInvalid(message) => Self::Coded {
+                code: ErrorCode::PolicyInvalid,
+                message,
+            },
+            PolicyError::PolicyUnmet {
+                counted,
+                counted_qr,
+                required_k,
+                required_q,
+            } => Self::Coded {
+                code: ErrorCode::PolicyUnmet,
+                message: format!(
+                    "policy unmet: counted {counted}/{required_k}, quantum-resistant {counted_qr}/{required_q}"
+                ),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct KeyStore {
+    v: u8,
+    did: String,
+    current: SeedPair,
+    next: SeedPair,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SeedPair {
+    ed25519: String,
+    #[serde(rename = "ml-dsa-65")]
+    ml_dsa_65: String,
+}
+
+struct MaterialKey {
+    secret: Vec<u8>,
+    public: PublicKey,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct StateFile {
+    #[serde(default)]
+    first_seen: Vec<StateEntry>,
+    #[serde(default)]
+    forked: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct StateEntry {
+    did: String,
+    seq: u64,
+    id: String,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let json = match &cli.command {
+        Commands::Verify { json, .. } | Commands::PolicyEval { json, .. } => *json,
+        _ => false,
+    };
+    match run(cli) {
+        Ok(output) => {
+            println!("{output}");
+            ExitCode::from(0)
+        }
+        Err(CliFailure::Usage(message)) => {
+            eprintln!("error: {message}");
+            ExitCode::from(2)
+        }
+        Err(CliFailure::Coded { code, message }) => {
+            if json {
+                println!(
+                    "{}",
+                    json!({
+                        "valid": false,
+                        "error_code": code.as_str(),
+                        "error": message,
+                    })
+                );
+            } else {
+                eprintln!("{}: {message}", code.as_str());
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<String, CliFailure> {
+    match cli.command {
+        Commands::Init { keys } => init(&keys),
+        Commands::Bind { keys, log } => bind(&keys, &log),
+        Commands::Rotate { keys, log } => rotate(&keys, &log),
+        Commands::Revoke { keys, log } => revoke(&keys, &log),
+        Commands::Verify {
+            log,
+            receipts,
+            state,
+            cutoff,
+            witness,
+            anchor_threshold,
+            json,
+        } => verify_command(
+            &log,
+            receipts.as_deref(),
+            state.as_deref(),
+            cutoff,
+            witness,
+            anchor_threshold,
+            json,
+        ),
+        Commands::PolicyEval {
+            policy,
+            signers,
+            now,
+            json,
+        } => policy_eval(&policy, &signers, now, json),
+    }
+}
+
+fn backend() -> AwsLcBackend {
+    AwsLcBackend
+}
+
+fn init(path: &Path) -> Result<String, CliFailure> {
+    if path.exists() {
+        return Err(CliFailure::Usage(format!(
+            "key file {} already exists",
+            path.display()
+        )));
+    }
+    let backend = backend();
+    let current = generate_pair(&backend)?;
+    let next = generate_pair(&backend)?;
+    let (ed, _pq) = material_pair(&current)?;
+    let did = RootDid::from_key(&ed.public).map_err(CliFailure::keygraft)?;
+    let store = KeyStore {
+        v: 0,
+        did: did.as_str().to_owned(),
+        current,
+        next,
+    };
+    write_private_keys(path, &store)?;
+    Ok(format!("initialized {}", did.as_str()))
+}
+
+fn bind(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
+    if log_path.exists() && fs::metadata(log_path).map_err(io_usage)?.len() != 0 {
+        return Err(CliFailure::Usage(format!(
+            "log file {} is not empty",
+            log_path.display()
+        )));
+    }
+    let store = read_keys(keys_path)?;
+    let current = material_pair(&store.current)?;
+    let next = public_pair_strings(&store.next)?;
+    let keys = pair_strings(&current);
+    let next_commitment = commitment_for_keys(&next).encoded().to_owned();
+    let body = build_record_body(
+        SignatureType::Binding,
+        &store.did,
+        0,
+        None,
+        unix_now(),
+        &keys,
+        Some(&next_commitment),
+    );
+    let envelope = sign_envelope(SignatureType::Binding, &body, &current)?;
+    write_log(log_path, &[envelope])?;
+    Ok(format!("wrote binding log to {}", log_path.display()))
+}
+
+fn rotate(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
+    let mut store = read_keys(keys_path)?;
+    let existing = read_log(log_path)?;
+    verify_existing(&existing)?;
+    let last_bytes = existing
+        .last()
+        .ok_or_else(|| CliFailure::Usage("cannot rotate an empty log".into()))?;
+    let last = Envelope::parse(last_bytes).map_err(CliFailure::keygraft)?;
+
+    let rotation_keys = material_pair(&store.next)?;
+    let fresh_next = generate_pair(&backend())?;
+    let fresh_next_keys = public_pair_strings(&fresh_next)?;
+    let next_commitment = commitment_for_keys(&fresh_next_keys).encoded().to_owned();
+    let keys = pair_strings(&rotation_keys);
+    let body = build_record_body(
+        SignatureType::Rotation,
+        &store.did,
+        last.body.seq + 1,
+        Some(last.record_id().as_str()),
+        unix_now(),
+        &keys,
+        Some(&next_commitment),
+    );
+    let envelope = sign_envelope(SignatureType::Rotation, &body, &rotation_keys)?;
+    let mut log = existing;
+    log.push(envelope);
+    write_log(log_path, &log)?;
+    store.current = store.next.clone();
+    store.next = fresh_next;
+    write_keys_update(keys_path, &store)?;
+    Ok(format!("appended rotation to {}", log_path.display()))
+}
+
+fn revoke(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
+    let store = read_keys(keys_path)?;
+    let existing = read_log(log_path)?;
+    verify_existing(&existing)?;
+    let last_bytes = existing
+        .last()
+        .ok_or_else(|| CliFailure::Usage("cannot revoke an empty log".into()))?;
+    let last = Envelope::parse(last_bytes).map_err(CliFailure::keygraft)?;
+    let current = material_pair(&store.current)?;
+    let keys = pair_strings(&current);
+    let body = build_record_body(
+        SignatureType::Revocation,
+        &store.did,
+        last.body.seq + 1,
+        Some(last.record_id().as_str()),
+        unix_now(),
+        &keys,
+        None,
+    );
+    let envelope = sign_envelope(SignatureType::Revocation, &body, &current)?;
+    let mut log = existing;
+    log.push(envelope);
+    write_log(log_path, &log)?;
+    Ok(format!("appended revocation to {}", log_path.display()))
+}
+
+fn verify_command(
+    log_path: &Path,
+    receipts_path: Option<&Path>,
+    state_path: Option<&Path>,
+    cutoff: Option<u64>,
+    witnesses: Vec<String>,
+    anchor_threshold: usize,
+    json_output: bool,
+) -> Result<String, CliFailure> {
+    let log = read_log(log_path)?;
+    let receipts = receipts_path
+        .map(read_json_array_bytes)
+        .transpose()?
+        .unwrap_or_default();
+    let mut state = state_path.map(load_state).transpose()?;
+    let config = VerifierConfig {
+        classical_cutoff: cutoff,
+        trusted_witnesses: witnesses,
+        anchor_threshold,
+    };
+    let log_refs = log.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let receipt_refs = receipts.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let state_ref = state.as_mut().map(|state| state as &mut dyn VerifierState);
+    let result = verify_log(
+        &log_refs,
+        &receipt_refs,
+        state_ref,
+        unix_now(),
+        &config,
+        &backend(),
+    );
+    if let (Some(path), Some(state)) = (state_path, state.as_ref()) {
+        save_state(path, state)?;
+    }
+    let output = result.map_err(CliFailure::keygraft)?;
+    if json_output {
+        Ok(json!({
+            "valid": true,
+            "anchored": output.anchored(),
+            "forked": output.forked(),
+            "revoked": output.revoked(),
+            "current_keys": output.current_keys().iter().map(|key| key.multibase()).collect::<Vec<_>>(),
+            "next": output.next().map(|next| next.encoded()),
+        })
+        .to_string())
+    } else {
+        Ok(format!(
+            "valid: anchored={}, forked={}, revoked={}, keys={}",
+            output.anchored(),
+            output.forked(),
+            output.revoked(),
+            output.current_keys().len()
+        ))
+    }
+}
+
+fn policy_eval(
+    policy_path: &Path,
+    signers_path: &Path,
+    now: u64,
+    json_output: bool,
+) -> Result<String, CliFailure> {
+    let policy: Policy = serde_json::from_slice(&fs::read(policy_path).map_err(io_usage)?)
+        .map_err(|err| CliFailure::Usage(format!("invalid policy JSON: {err}")))?;
+    let signers: Vec<VerifiedSigner> =
+        serde_json::from_slice(&fs::read(signers_path).map_err(io_usage)?)
+            .map_err(|err| CliFailure::Usage(format!("invalid signers JSON: {err}")))?;
+    let result = policy
+        .evaluate_verified(&signers, now)
+        .map_err(CliFailure::policy)?;
+    if json_output {
+        Ok(json!({
+            "valid": true,
+            "counted": result.counted,
+            "counted_qr": result.counted_qr,
+        })
+        .to_string())
+    } else {
+        Ok(format!(
+            "satisfied: counted={}, quantum-resistant={}",
+            result.counted, result.counted_qr
+        ))
+    }
+}
+
+fn verify_existing(log: &[Vec<u8>]) -> Result<(), CliFailure> {
+    let refs = log.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    verify_log(
+        &refs,
+        &[],
+        None,
+        unix_now(),
+        &VerifierConfig::default(),
+        &backend(),
+    )
+    .map(|_| ())
+    .map_err(CliFailure::keygraft)
+}
+
+fn generate_pair(backend: &dyn CryptoBackend) -> Result<SeedPair, CliFailure> {
+    let ed = backend
+        .generate_keypair(Algorithm::Ed25519)
+        .map_err(CliFailure::keygraft)?;
+    let pq = backend
+        .generate_keypair(Algorithm::MlDsa65)
+        .map_err(CliFailure::keygraft)?;
+    Ok(SeedPair {
+        ed25519: URL_SAFE_NO_PAD.encode(ed.secret_key),
+        ml_dsa_65: URL_SAFE_NO_PAD.encode(pq.secret_key),
+    })
+}
+
+fn material_pair(pair: &SeedPair) -> Result<(MaterialKey, MaterialKey), CliFailure> {
+    Ok((
+        material_key(Algorithm::Ed25519, &pair.ed25519)?,
+        material_key(Algorithm::MlDsa65, &pair.ml_dsa_65)?,
+    ))
+}
+
+fn material_key(algorithm: Algorithm, encoded_seed: &str) -> Result<MaterialKey, CliFailure> {
+    let secret = URL_SAFE_NO_PAD.decode(encoded_seed).map_err(|_| {
+        CliFailure::Usage(format!("invalid base64url seed for {}", algorithm.tag()))
+    })?;
+    let public = backend()
+        .public_from_secret(algorithm, &secret)
+        .map_err(CliFailure::keygraft)?;
+    let public = PublicKey::from_bytes(algorithm, public).map_err(CliFailure::keygraft)?;
+    Ok(MaterialKey { secret, public })
+}
+
+fn public_pair_strings(pair: &SeedPair) -> Result<Vec<String>, CliFailure> {
+    let (ed, pq) = material_pair(pair)?;
+    Ok(vec![
+        ed.public.multibase().to_owned(),
+        pq.public.multibase().to_owned(),
+    ])
+}
+
+fn pair_strings(pair: &(MaterialKey, MaterialKey)) -> Vec<String> {
+    vec![
+        pair.0.public.multibase().to_owned(),
+        pair.1.public.multibase().to_owned(),
+    ]
+}
+
+fn sign_envelope(
+    signature_type: SignatureType,
+    body: &[u8],
+    keys: &(MaterialKey, MaterialKey),
+) -> Result<Vec<u8>, CliFailure> {
+    let message = signing_bytes(signature_type, body);
+    let mut sigs = Vec::new();
+    for key in [&keys.0, &keys.1] {
+        let signature = backend()
+            .sign(key.public.algorithm(), &key.secret, &message)
+            .map_err(CliFailure::keygraft)?;
+        sigs.push(SigEntry {
+            key: key.public.multibase().to_owned(),
+            sig: URL_SAFE_NO_PAD.encode(signature),
+        });
+    }
+    build_envelope(body, &sigs).map_err(CliFailure::keygraft)
+}
+
+fn read_keys(path: &Path) -> Result<KeyStore, CliFailure> {
+    let bytes = fs::read(path).map_err(io_usage)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|err| CliFailure::Usage(format!("invalid key file {}: {err}", path.display())))
+}
+
+fn write_private_keys(path: &Path, store: &KeyStore) -> Result<(), CliFailure> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(io_usage)?;
+    let bytes = serde_json::to_vec_pretty(store)
+        .map_err(|err| CliFailure::Usage(format!("could not serialize key file: {err}")))?;
+    file.write_all(&bytes).map_err(io_usage)
+}
+
+fn write_keys_update(path: &Path, store: &KeyStore) -> Result<(), CliFailure> {
+    let bytes = serde_json::to_vec_pretty(store)
+        .map_err(|err| CliFailure::Usage(format!("could not serialize key file: {err}")))?;
+    fs::write(path, bytes).map_err(io_usage)
+}
+
+fn read_log(path: &Path) -> Result<Vec<Vec<u8>>, CliFailure> {
+    let raw = fs::read(path).map_err(io_usage)?;
+    if raw
+        .iter()
+        .skip_while(|byte| byte.is_ascii_whitespace())
+        .next()
+        == Some(&b'[')
+    {
+        read_json_array_bytes_from(&raw)
+    } else {
+        Ok(vec![raw])
+    }
+}
+
+fn read_json_array_bytes(path: &Path) -> Result<Vec<Vec<u8>>, CliFailure> {
+    read_json_array_bytes_from(&fs::read(path).map_err(io_usage)?)
+}
+
+fn read_json_array_bytes_from(raw: &[u8]) -> Result<Vec<Vec<u8>>, CliFailure> {
+    let values: Vec<serde_json::Value> = serde_json::from_slice(raw).map_err(|_| {
+        CliFailure::keygraft(Error::new(
+            ErrorCode::BadEncoding,
+            "JSON log is not an array of envelopes",
+        ))
+    })?;
+    values
+        .iter()
+        .map(|value| {
+            serde_json::to_vec(value).map_err(|_| {
+                CliFailure::keygraft(Error::new(
+                    ErrorCode::BadEncoding,
+                    "could not re-serialize envelope",
+                ))
+            })
+        })
+        .collect()
+}
+
+fn write_log(path: &Path, envelopes: &[Vec<u8>]) -> Result<(), CliFailure> {
+    let mut values = Vec::with_capacity(envelopes.len());
+    for envelope in envelopes {
+        values.push(
+            serde_json::from_slice::<serde_json::Value>(envelope)
+                .map_err(|err| CliFailure::Usage(format!("internal envelope JSON error: {err}")))?,
+        );
+    }
+    fs::write(
+        path,
+        serde_json::to_vec_pretty(&values).expect("JSON values serialize"),
+    )
+    .map_err(io_usage)
+}
+
+fn load_state(path: &Path) -> Result<InMemoryState, CliFailure> {
+    let mut state = InMemoryState::new();
+    if !path.exists() {
+        return Ok(state);
+    }
+    let file: StateFile = serde_json::from_slice(&fs::read(path).map_err(io_usage)?)
+        .map_err(|err| CliFailure::Usage(format!("invalid verifier state: {err}")))?;
+    for entry in file.first_seen {
+        state.remember(&entry.did, entry.seq, &entry.id);
+    }
+    for did in file.forked {
+        state.mark_forked(&did);
+    }
+    Ok(state)
+}
+
+fn save_state(path: &Path, state: &InMemoryState) -> Result<(), CliFailure> {
+    let mut first_seen = state
+        .iter_first_seen()
+        .map(|((did, seq), id)| StateEntry {
+            did: did.clone(),
+            seq: *seq,
+            id: id.clone(),
+        })
+        .collect::<Vec<_>>();
+    first_seen.sort_by(|left, right| (&left.did, left.seq).cmp(&(&right.did, right.seq)));
+    let mut forked = state.forked_identities().cloned().collect::<Vec<_>>();
+    forked.sort();
+    let file = StateFile { first_seen, forked };
+    fs::write(
+        path,
+        serde_json::to_vec_pretty(&file).expect("state serializes"),
+    )
+    .map_err(io_usage)
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn io_usage(error: std::io::Error) -> CliFailure {
+    CliFailure::Usage(format!("I/O error: {error}"))
+}

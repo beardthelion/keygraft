@@ -17,6 +17,14 @@ impl InMemoryState {
     pub fn new() -> Self {
         Self::default()
     }
+
+    pub fn iter_first_seen(&self) -> impl Iterator<Item = (&(String, u64), &String)> {
+        self.first_seen.iter()
+    }
+
+    pub fn forked_identities(&self) -> impl Iterator<Item = &String> {
+        self.forked.iter()
+    }
 }
 
 impl VerifierState for InMemoryState {
