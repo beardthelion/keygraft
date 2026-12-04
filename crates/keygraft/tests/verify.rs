@@ -1,0 +1,473 @@
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use keygraft::crypto::aws_lc::AwsLcBackend;
+use keygraft::crypto::{signing_bytes, CryptoBackend, SignatureType};
+use keygraft::error::ErrorCode;
+use keygraft::keys::{Commitment, PublicKey};
+use keygraft::record::{Envelope, RecordId};
+use keygraft::registry::{encode_varint, Algorithm};
+use keygraft::state::{InMemoryState, VerifierState};
+use keygraft::verify::{verify_log, VerifierConfig};
+
+#[derive(Clone)]
+struct TestKey {
+    algorithm: Algorithm,
+    secret: Vec<u8>,
+    public: PublicKey,
+}
+
+#[derive(Clone)]
+struct TestKeySet {
+    ed: TestKey,
+    pq: TestKey,
+}
+
+fn backend() -> AwsLcBackend {
+    AwsLcBackend
+}
+
+fn test_key(algorithm: Algorithm, fill: u8) -> TestKey {
+    let secret = vec![fill; 32];
+    let public_bytes = backend().public_from_secret(algorithm, &secret).unwrap();
+    let public = PublicKey::from_bytes(algorithm, public_bytes).unwrap();
+    TestKey {
+        algorithm,
+        secret,
+        public,
+    }
+}
+
+fn keyset(fill: u8) -> TestKeySet {
+    TestKeySet {
+        ed: test_key(Algorithm::Ed25519, fill),
+        pq: test_key(Algorithm::MlDsa65, fill + 40),
+    }
+}
+
+fn keyset_with_ed(ed: &TestKey, fill: u8) -> TestKeySet {
+    TestKeySet {
+        ed: ed.clone(),
+        pq: test_key(Algorithm::MlDsa65, fill + 40),
+    }
+}
+
+impl TestKeySet {
+    fn strings(&self) -> Vec<String> {
+        vec![
+            self.ed.public.multibase().to_owned(),
+            self.pq.public.multibase().to_owned(),
+        ]
+    }
+
+    fn keys(&self) -> Vec<TestKey> {
+        vec![self.ed.clone(), self.pq.clone()]
+    }
+}
+
+fn did_for_ed(key: &TestKey) -> String {
+    let mut bytes = encode_varint(Algorithm::Ed25519.multicodec_code());
+    bytes.extend_from_slice(key.public.bytes());
+    format!("did:key:z{}", bs58::encode(bytes).into_string())
+}
+
+fn keys_json(keys: &[String]) -> String {
+    format!(
+        "[{}]",
+        keys.iter()
+            .map(|key| format!("\"{key}\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+fn commitment_for(keys: &[String]) -> String {
+    Commitment::from_data(keys_json(keys).as_bytes())
+        .encoded()
+        .to_owned()
+}
+
+fn canonical_record_body(
+    record_type: &str,
+    did: &str,
+    seq: u64,
+    prev: Option<&str>,
+    created: u64,
+    keys: &[String],
+    next: Option<&str>,
+) -> String {
+    let prev_json = prev.map_or_else(|| "null".to_owned(), |id| format!("\"{id}\""));
+    let keys_json = keys_json(keys);
+    if let Some(next) = next {
+        format!(
+            "{{\"created\":{created},\"did\":\"{did}\",\"keys\":{keys_json},\"next\":\"{next}\",\"prev\":{prev_json},\"seq\":{seq},\"type\":\"{record_type}\",\"v\":0}}"
+        )
+    } else {
+        format!(
+            "{{\"created\":{created},\"did\":\"{did}\",\"keys\":{keys_json},\"prev\":{prev_json},\"seq\":{seq},\"type\":\"{record_type}\",\"v\":0}}"
+        )
+    }
+}
+
+fn sign_envelope(record_type: SignatureType, body: &str, keys: &[TestKey]) -> Vec<u8> {
+    let message = signing_bytes(record_type, body.as_bytes());
+    let sigs = keys
+        .iter()
+        .map(|key| {
+            let signature = backend()
+                .sign(key.algorithm, &key.secret, &message)
+                .unwrap();
+            format!(
+                "{{\"key\":\"{}\",\"sig\":\"{}\"}}",
+                key.public.multibase(),
+                URL_SAFE_NO_PAD.encode(signature)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{\"body\":{body},\"sigs\":[{sigs}]}}").into_bytes()
+}
+
+fn binding(keyset: &TestKeySet, next_keys: &[String], created: u64) -> (String, Vec<u8>) {
+    let did = did_for_ed(&keyset.ed);
+    let keys = keyset.strings();
+    let next = commitment_for(next_keys);
+    let body = canonical_record_body("binding", &did, 0, None, created, &keys, Some(&next));
+    let envelope = sign_envelope(SignatureType::Binding, &body, &keyset.keys());
+    (body, envelope)
+}
+
+fn rotation(
+    keyset: &TestKeySet,
+    did: &str,
+    seq: u64,
+    prev: &str,
+    next_keys: &[String],
+    created: u64,
+) -> (String, Vec<u8>) {
+    let keys = keyset.strings();
+    let next = commitment_for(next_keys);
+    let body = canonical_record_body(
+        "rotation",
+        did,
+        seq,
+        Some(prev),
+        created,
+        &keys,
+        Some(&next),
+    );
+    let envelope = sign_envelope(SignatureType::Rotation, &body, &keyset.keys());
+    (body, envelope)
+}
+
+fn revocation(
+    keyset: &TestKeySet,
+    did: &str,
+    seq: u64,
+    prev: &str,
+    created: u64,
+) -> (String, Vec<u8>) {
+    let keys = keyset.strings();
+    let body = canonical_record_body("revocation", did, seq, Some(prev), created, &keys, None);
+    let envelope = sign_envelope(SignatureType::Revocation, &body, &keyset.keys());
+    (body, envelope)
+}
+
+fn id_for_body(body: &str) -> String {
+    RecordId::from_body_bytes(body.as_bytes())
+        .as_str()
+        .to_owned()
+}
+
+fn verify_bytes(
+    log: &[Vec<u8>],
+    receipts: &[Vec<u8>],
+    config: &VerifierConfig,
+) -> Result<keygraft::verify::VerifyOutput, keygraft::Error> {
+    let envelope_refs = log.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let receipt_refs = receipts.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    verify_log(&envelope_refs, &receipt_refs, None, 300, config, &backend())
+}
+
+fn lifecycle_log() -> (String, Vec<Vec<u8>>, TestKeySet) {
+    let k0 = keyset(1);
+    let k1 = keyset(2);
+    let k2 = keyset(3);
+    let k3 = keyset(4);
+    let did = did_for_ed(&k0.ed);
+    let (binding_body, binding_env) = binding(&k0, &k1.strings(), 10);
+    let binding_id = id_for_body(&binding_body);
+    let (rotation1_body, rotation1_env) = rotation(&k1, &did, 1, &binding_id, &k2.strings(), 11);
+    let rotation1_id = id_for_body(&rotation1_body);
+    let (rotation2_body, rotation2_env) = rotation(&k2, &did, 2, &rotation1_id, &k3.strings(), 12);
+    let rotation2_id = id_for_body(&rotation2_body);
+    let (_revocation_body, revocation_env) = revocation(&k2, &did, 3, &rotation2_id, 13);
+    (
+        did,
+        vec![binding_env, rotation1_env, rotation2_env, revocation_env],
+        k2,
+    )
+}
+
+fn receipt_envelope(witness: &TestKey, did: &str, seq: u64, id: &str, time: u64) -> Vec<u8> {
+    let body = format!(
+        "{{\"did\":\"{did}\",\"id\":\"{id}\",\"seq\":{seq},\"time\":{time},\"type\":\"receipt\",\"v\":0,\"witness\":\"{}\"}}",
+        witness.public.multibase()
+    );
+    sign_envelope(SignatureType::Receipt, &body, &[witness.clone()])
+}
+
+#[test]
+fn full_lifecycle_verifies_and_revokes() {
+    let (_did, log, current) = lifecycle_log();
+    let output = verify_bytes(&log, &[], &VerifierConfig::default()).unwrap();
+    assert!(output.revoked());
+    assert!(!output.forked());
+    assert!(!output.anchored());
+    assert_eq!(
+        output.current_keys()[0].multibase(),
+        current.ed.public.multibase()
+    );
+    assert_eq!(
+        output.current_keys()[1].multibase(),
+        current.pq.public.multibase()
+    );
+    assert!(output.next().is_none());
+}
+
+#[test]
+fn rotation_valid_without_old_key_signature() {
+    let k0 = keyset(5);
+    let k1 = keyset(6);
+    let k2 = keyset(7);
+    let did = did_for_ed(&k0.ed);
+    let (binding_body, binding_env) = binding(&k0, &k1.strings(), 10);
+    let binding_id = id_for_body(&binding_body);
+    let (_rotation_body, rotation_env) = rotation(&k1, &did, 1, &binding_id, &k2.strings(), 11);
+    let output = verify_bytes(
+        &[binding_env, rotation_env],
+        &[],
+        &VerifierConfig::default(),
+    )
+    .unwrap();
+    assert!(!output.revoked());
+}
+
+#[test]
+fn wrong_commitment_preimage_is_rejected() {
+    let k0 = keyset(8);
+    let k1 = keyset(9);
+    let wrong = keyset(10);
+    let k2 = keyset(11);
+    let did = did_for_ed(&k0.ed);
+    let (binding_body, binding_env) = binding(&k0, &k1.strings(), 10);
+    let binding_id = id_for_body(&binding_body);
+    let (_rotation_body, rotation_env) = rotation(&wrong, &did, 1, &binding_id, &k2.strings(), 11);
+    let err = verify_bytes(
+        &[binding_env, rotation_env],
+        &[],
+        &VerifierConfig::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::BadCommitment);
+}
+
+#[test]
+fn binding_without_quantum_resistant_key_is_rejected() {
+    let ed = test_key(Algorithm::Ed25519, 12);
+    let did = did_for_ed(&ed);
+    let keys = vec![ed.public.multibase().to_owned()];
+    let next = commitment_for(&keys);
+    let body = canonical_record_body("binding", &did, 0, None, 10, &keys, Some(&next));
+    let envelope = sign_envelope(SignatureType::Binding, &body, &[ed]);
+    let err = verify_bytes(&[envelope], &[], &VerifierConfig::default()).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NoQrKey);
+}
+
+#[test]
+fn binding_key_zero_must_match_root_did() {
+    let did_key = test_key(Algorithm::Ed25519, 13);
+    let other_ed = test_key(Algorithm::Ed25519, 14);
+    let pq = test_key(Algorithm::MlDsa65, 15);
+    let keyset = TestKeySet { ed: other_ed, pq };
+    let did = did_for_ed(&did_key);
+    let keys = keyset.strings();
+    let next = commitment_for(&keys);
+    let body = canonical_record_body("binding", &did, 0, None, 10, &keys, Some(&next));
+    let envelope = sign_envelope(SignatureType::Binding, &body, &keyset.keys());
+    let err = verify_bytes(&[envelope], &[], &VerifierConfig::default()).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::BadDid);
+}
+
+#[test]
+fn corrupted_signature_is_rejected() {
+    let k0 = keyset(16);
+    let k1 = keyset(17);
+    let (_body, envelope) = binding(&k0, &k1.strings(), 10);
+    let mut text = String::from_utf8(envelope).unwrap();
+    let sig_start = text.find("\"sig\":\"").expect("sig field") + "\"sig\":\"".len();
+    let replacement = if text.as_bytes()[sig_start] == b'A' {
+        'B'
+    } else {
+        'A'
+    };
+    text.replace_range(sig_start..sig_start + 1, &replacement.to_string());
+    let err = verify_bytes(&[text.into_bytes()], &[], &VerifierConfig::default()).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::BadSignature);
+}
+
+#[test]
+fn seq_gap_is_rejected_as_bad_chain() {
+    let k0 = keyset(18);
+    let k1 = keyset(19);
+    let k2 = keyset(20);
+    let did = did_for_ed(&k0.ed);
+    let (binding_body, binding_env) = binding(&k0, &k1.strings(), 10);
+    let binding_id = id_for_body(&binding_body);
+    let (_rotation_body, rotation_env) = rotation(&k1, &did, 2, &binding_id, &k2.strings(), 11);
+    let err = verify_bytes(
+        &[binding_env, rotation_env],
+        &[],
+        &VerifierConfig::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::BadChain);
+}
+
+#[test]
+fn noncanonical_body_is_rejected_before_verification() {
+    let k0 = keyset(21);
+    let k1 = keyset(22);
+    let (body, _envelope) = binding(&k0, &k1.strings(), 10);
+    let noncanonical = format!("{{\"created\":10,\"did\":\"{}\",\"keys\":{},\"next\":\"{}\",\"prev\":null,\"seq\":0,\"type\":\"binding\",\"v\":0 }}",
+        did_for_ed(&k0.ed), keys_json(&k0.strings()), commitment_for(&k1.strings()));
+    assert_ne!(body, noncanonical);
+    let envelope = sign_envelope(SignatureType::Binding, &noncanonical, &k0.keys());
+    let err = verify_bytes(&[envelope], &[], &VerifierConfig::default()).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::BadEncoding);
+}
+
+#[test]
+fn record_after_revocation_is_rejected() {
+    let (did, log, _current) = lifecycle_log();
+    let k3 = keyset(23);
+    let k4 = keyset(24);
+    let revocation_envelope = Envelope::parse(&log[3]).unwrap();
+    let revocation_id = revocation_envelope.record_id().as_str().to_owned();
+    let (_body, extra) = rotation(&k3, &did, 4, &revocation_id, &k4.strings(), 14);
+    let mut extended = log;
+    extended.push(extra);
+    let err = verify_bytes(&extended, &[], &VerifierConfig::default()).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::AfterRevocation);
+}
+
+#[test]
+fn forked_valid_binding_is_detected_from_state() {
+    let shared_ed = test_key(Algorithm::Ed25519, 25);
+    let first = keyset_with_ed(&shared_ed, 26);
+    let rival = keyset_with_ed(&shared_ed, 27);
+    let first_next = keyset(28).strings();
+    let rival_next = keyset(29).strings();
+    let (_first_body, first_env) = binding(&first, &first_next, 10);
+    let (_rival_body, rival_env) = binding(&rival, &rival_next, 10);
+
+    let mut state = InMemoryState::new();
+    let first_refs = [first_env.as_slice()];
+    verify_log(
+        &first_refs,
+        &[],
+        Some(&mut state),
+        300,
+        &VerifierConfig::default(),
+        &backend(),
+    )
+    .unwrap();
+    let rival_refs = [rival_env.as_slice()];
+    let err = verify_log(
+        &rival_refs,
+        &[],
+        Some(&mut state),
+        300,
+        &VerifierConfig::default(),
+        &backend(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Fork);
+    assert!(state.is_forked(&did_for_ed(&shared_ed)));
+}
+
+#[test]
+fn witness_receipt_anchors_stateless_log_before_cutoff() {
+    let k0 = keyset(30);
+    let k1 = keyset(31);
+    let did = did_for_ed(&k0.ed);
+    let (body, binding_env) = binding(&k0, &k1.strings(), 10);
+    let binding_id = id_for_body(&body);
+    let witness = test_key(Algorithm::MlDsa65, 32);
+    let receipt = receipt_envelope(&witness, &did, 0, &binding_id, 100);
+    let config = VerifierConfig {
+        classical_cutoff: Some(200),
+        trusted_witnesses: vec![witness.public.multibase().to_owned()],
+        anchor_threshold: 1,
+    };
+    let output = verify_bytes(&[binding_env], &[receipt], &config).unwrap();
+    assert!(output.anchored());
+}
+
+#[test]
+fn missing_or_late_anchor_fails_closed() {
+    let k0 = keyset(33);
+    let k1 = keyset(34);
+    let did = did_for_ed(&k0.ed);
+    let (body, binding_env) = binding(&k0, &k1.strings(), 10);
+    let binding_id = id_for_body(&body);
+    let witness = test_key(Algorithm::MlDsa65, 35);
+    let config = VerifierConfig {
+        classical_cutoff: Some(200),
+        trusted_witnesses: vec![witness.public.multibase().to_owned()],
+        anchor_threshold: 1,
+    };
+    let err = verify_bytes(&[binding_env.clone()], &[], &config).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotAnchored);
+
+    let late_receipt = receipt_envelope(&witness, &did, 0, &binding_id, 200);
+    let err = verify_bytes(&[binding_env], &[late_receipt], &config).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotAnchored);
+}
+
+#[test]
+fn envelope_parser_rejects_unknown_fields() {
+    let k0 = keyset(36);
+    let k1 = keyset(37);
+    let (_body, envelope) = binding(&k0, &k1.strings(), 10);
+    let mut text = String::from_utf8(envelope).unwrap();
+    text = text.replacen("\"v\":0", "\"v\":0,\"zzz\":1", 1);
+    let err = verify_bytes(&[text.into_bytes()], &[], &VerifierConfig::default()).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::BadEncoding);
+}
+
+#[test]
+fn missing_pq_signature_is_rejected() {
+    let k0 = keyset(38);
+    let k1 = keyset(39);
+    let did = did_for_ed(&k0.ed);
+    let keys = k0.strings();
+    let next = commitment_for(&k1.strings());
+    let body = canonical_record_body("binding", &did, 0, None, 10, &keys, Some(&next));
+    let envelope = sign_envelope(SignatureType::Binding, &body, &[k0.ed.clone()]);
+    let err = verify_bytes(&[envelope], &[], &VerifierConfig::default()).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::BadSignature);
+}
+
+#[test]
+fn oversize_envelope_is_rejected_before_parsing() {
+    let k0 = keyset(40);
+    let k1 = keyset(41);
+    let (_body, envelope) = binding(&k0, &k1.strings(), 10);
+    let mut text = String::from_utf8(envelope).unwrap();
+    let padding = " ".repeat(96 * 1024);
+    let close = text.pop().expect("closing brace");
+    text.push_str(&padding);
+    text.push(close);
+    let err = verify_bytes(&[text.into_bytes()], &[], &VerifierConfig::default()).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::BadEncoding);
+}

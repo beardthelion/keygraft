@@ -7,3 +7,7 @@ pub mod keys;
 pub mod registry;
 
 pub use error::{Error, ErrorCode};
+pub mod policy;
+pub mod record;
+pub mod state;
+pub mod verify;

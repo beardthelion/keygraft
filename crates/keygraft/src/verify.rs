@@ -1,0 +1,371 @@
+use std::collections::{HashMap, HashSet};
+
+use crate::crypto::{signing_bytes, CryptoBackend, SignatureType};
+use crate::keys::{Commitment, PublicKey, RootDid, SignatureBytes};
+use crate::record::{Envelope, WitnessReceipt};
+use crate::state::VerifierState;
+use crate::{Error, ErrorCode};
+
+pub const MAX_LOG_RECORDS: usize = 1024;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VerifierConfig {
+    pub classical_cutoff: Option<u64>,
+    pub trusted_witnesses: Vec<String>,
+    pub anchor_threshold: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyOutput {
+    current_keys: Vec<PublicKey>,
+    next: Option<Commitment>,
+    anchored: bool,
+    forked: bool,
+    revoked: bool,
+}
+
+impl VerifyOutput {
+    pub fn current_keys(&self) -> &[PublicKey] {
+        &self.current_keys
+    }
+
+    pub fn next(&self) -> Option<&Commitment> {
+        self.next.as_ref()
+    }
+
+    pub const fn anchored(&self) -> bool {
+        self.anchored
+    }
+
+    pub const fn forked(&self) -> bool {
+        self.forked
+    }
+
+    pub const fn revoked(&self) -> bool {
+        self.revoked
+    }
+}
+
+struct ValidatedRecord {
+    envelope: Envelope,
+    keys: Vec<PublicKey>,
+    next: Option<Commitment>,
+}
+
+pub fn verify_log(
+    envelope_bytes: &[&[u8]],
+    receipt_bytes: &[&[u8]],
+    mut state: Option<&mut dyn VerifierState>,
+    now: u64,
+    config: &VerifierConfig,
+    backend: &dyn CryptoBackend,
+) -> Result<VerifyOutput, Error> {
+    if envelope_bytes.is_empty() || envelope_bytes.len() > MAX_LOG_RECORDS {
+        return Err(Error::new(
+            ErrorCode::BadEncoding,
+            "log is empty or exceeds 1024 records",
+        ));
+    }
+
+    let mut records = Vec::with_capacity(envelope_bytes.len());
+    for bytes in envelope_bytes {
+        records.push(validate_envelope(bytes)?);
+    }
+
+    let root_did = RootDid::parse(&records[0].envelope.body.did)?;
+    let mut revoked = false;
+    let mut forked = false;
+    let mut prior_state_anchor = false;
+
+    for (index, record) in records.iter().enumerate() {
+        let body = &record.envelope.body;
+        if body.did != root_did.as_str() {
+            return Err(Error::new(ErrorCode::BadChain, "record is for another DID"));
+        }
+        if index == 0 {
+            if body.record_type != SignatureType::Binding || body.seq != 0 || body.prev.is_some() {
+                return Err(Error::new(
+                    ErrorCode::BadChain,
+                    "first record is not a binding",
+                ));
+            }
+            check_key_set(record, true)?;
+            let first_key = record
+                .keys
+                .first()
+                .ok_or_else(|| Error::new(ErrorCode::BadEncoding, "binding key set is empty"))?;
+            if first_key.bytes() != root_did.key().bytes()
+                || first_key.algorithm() != root_did.key().algorithm()
+            {
+                return Err(Error::new(
+                    ErrorCode::BadDid,
+                    "keys[0] does not match the root DID",
+                ));
+            }
+        } else {
+            let previous = &records[index - 1].envelope;
+            if revoked {
+                return Err(Error::new(
+                    ErrorCode::AfterRevocation,
+                    "record follows a revocation",
+                ));
+            }
+            if body.record_type == SignatureType::Binding {
+                return Err(Error::new(
+                    ErrorCode::BadChain,
+                    "binding appears after record 0",
+                ));
+            }
+            if body.seq != previous.body.seq + 1 {
+                return Err(Error::new(
+                    ErrorCode::BadChain,
+                    "seq does not increase by exactly one",
+                ));
+            }
+            if body.prev.as_deref() != Some(previous.record_id().as_str()) {
+                return Err(Error::new(
+                    ErrorCode::BadChain,
+                    "prev does not match the previous record id",
+                ));
+            }
+            check_key_set(record, false)?;
+            match body.record_type {
+                SignatureType::Rotation => {
+                    check_rotation_commitment(record, previous)?;
+                }
+                SignatureType::Revocation => {
+                    check_revocation_keys(record, previous)?;
+                }
+                SignatureType::Binding | SignatureType::Receipt => unreachable!(),
+            }
+        }
+
+        verify_record_signatures(record, backend)?;
+
+        let record_id = record.envelope.record_id().as_str();
+        if let Some(state) = state.as_deref_mut() {
+            match state.first_seen(&body.did, body.seq) {
+                None => {
+                    state.remember(&body.did, body.seq, record_id);
+                }
+                Some(existing) if existing == record_id => {
+                    if index == 0 {
+                        prior_state_anchor = true;
+                    }
+                }
+                Some(_) => {
+                    state.mark_forked(&body.did);
+                    return Err(Error::new(
+                        ErrorCode::Fork,
+                        "conflicting valid record for DID and seq",
+                    ));
+                }
+            }
+            forked |= state.is_forked(&body.did);
+        }
+
+        if body.record_type == SignatureType::Revocation {
+            revoked = true;
+        }
+    }
+
+    let last = records.last().expect("nonempty log checked above");
+    let binding_id = records[0].envelope.record_id().as_str().to_owned();
+    let latest_id = last.envelope.record_id().as_str().to_owned();
+    let witness_anchored = evaluate_receipts(
+        receipt_bytes,
+        &binding_id,
+        &latest_id,
+        &root_did,
+        now,
+        config,
+        backend,
+    )?;
+    let anchored = prior_state_anchor || witness_anchored;
+    if config.anchor_threshold > 0 && !anchored {
+        return Err(Error::new(
+            ErrorCode::NotAnchored,
+            "required witness anchor evidence is missing or too late",
+        ));
+    }
+
+    let next = if revoked { None } else { last.next.clone() };
+    Ok(VerifyOutput {
+        current_keys: last.keys.clone(),
+        next,
+        anchored,
+        forked,
+        revoked,
+    })
+}
+
+fn validate_envelope(bytes: &[u8]) -> Result<ValidatedRecord, Error> {
+    let envelope = Envelope::parse(bytes)?;
+    let mut keys = Vec::with_capacity(envelope.body.keys.len());
+    let mut unique_keys = HashSet::new();
+    for key_string in &envelope.body.keys {
+        if !unique_keys.insert(key_string) {
+            return Err(Error::new(
+                ErrorCode::BadEncoding,
+                "duplicate key in key set",
+            ));
+        }
+        keys.push(PublicKey::parse(key_string)?);
+    }
+    let next = envelope
+        .body
+        .next
+        .as_deref()
+        .map(Commitment::parse)
+        .transpose()?;
+    Ok(ValidatedRecord {
+        envelope,
+        keys,
+        next,
+    })
+}
+
+fn check_key_set(record: &ValidatedRecord, _binding: bool) -> Result<(), Error> {
+    if matches!(
+        record.envelope.body.record_type,
+        SignatureType::Binding | SignatureType::Rotation
+    ) && !record
+        .keys
+        .iter()
+        .any(|key| key.algorithm().is_quantum_resistant())
+    {
+        return Err(Error::new(
+            ErrorCode::NoQrKey,
+            "key set has no quantum-resistant key",
+        ));
+    }
+    Ok(())
+}
+
+fn check_rotation_commitment(record: &ValidatedRecord, previous: &Envelope) -> Result<(), Error> {
+    let previous_next = previous.body.next.as_deref().ok_or_else(|| {
+        Error::new(
+            ErrorCode::BadCommitment,
+            "previous record has no next commitment",
+        )
+    })?;
+    let previous_next = Commitment::parse(previous_next)?;
+    let actual = Commitment::from_data(&record.envelope.body.keys_json_bytes());
+    if !actual.ct_eq(&previous_next) {
+        return Err(Error::new(
+            ErrorCode::BadCommitment,
+            "rotation keys do not match the previous next commitment",
+        ));
+    }
+    Ok(())
+}
+
+fn check_revocation_keys(record: &ValidatedRecord, previous: &Envelope) -> Result<(), Error> {
+    if record.envelope.body.keys == previous.body.keys {
+        return Ok(());
+    }
+    check_rotation_commitment(record, previous)
+}
+
+fn verify_record_signatures(
+    record: &ValidatedRecord,
+    backend: &dyn CryptoBackend,
+) -> Result<(), Error> {
+    if record.envelope.sigs.len() != record.envelope.body.keys.len() {
+        return Err(Error::new(
+            ErrorCode::BadSignature,
+            "signature count does not exactly match the key set",
+        ));
+    }
+    let mut seen = HashSet::new();
+    for sig in &record.envelope.sigs {
+        if !record.envelope.body.keys.contains(&sig.key) {
+            return Err(Error::new(
+                ErrorCode::BadSignature,
+                "signature key is outside the key set",
+            ));
+        }
+        if !seen.insert(&sig.key) {
+            return Err(Error::new(
+                ErrorCode::BadSignature,
+                "duplicate signature for key",
+            ));
+        }
+    }
+    let message = signing_bytes(
+        record.envelope.body.record_type,
+        &record.envelope.body.canonical_bytes,
+    );
+    for key in &record.keys {
+        let sig_entry = record
+            .envelope
+            .sigs
+            .iter()
+            .find(|entry| entry.key == key.multibase())
+            .ok_or_else(|| Error::new(ErrorCode::BadSignature, "required signature is missing"))?;
+        let signature = SignatureBytes::parse(key.algorithm(), &sig_entry.sig)?;
+        let valid = backend.verify(key, &message, signature.bytes())?;
+        if !valid {
+            return Err(Error::new(
+                ErrorCode::BadSignature,
+                "signature verification failed",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn evaluate_receipts(
+    receipt_bytes: &[&[u8]],
+    binding_id: &str,
+    latest_id: &str,
+    root_did: &RootDid,
+    now: u64,
+    config: &VerifierConfig,
+    backend: &dyn CryptoBackend,
+) -> Result<bool, Error> {
+    if config.anchor_threshold == 0 {
+        return Ok(false);
+    }
+    let mut trusted = HashSet::new();
+    for witness in &config.trusted_witnesses {
+        let key = PublicKey::parse(witness)?;
+        trusted.insert(key.multibase().to_owned());
+    }
+
+    let target_ids: HashSet<&str> = [binding_id, latest_id].into_iter().collect();
+    let mut anchored_by_target: HashMap<&str, HashSet<String>> =
+        target_ids.iter().map(|id| (*id, HashSet::new())).collect();
+
+    for bytes in receipt_bytes {
+        let receipt = WitnessReceipt::parse(bytes)?;
+        if receipt.did != root_did.as_str() || !target_ids.contains(receipt.id.as_str()) {
+            continue;
+        }
+        if receipt.witness != receipt.sig.key || !trusted.contains(&receipt.witness) {
+            continue;
+        }
+        if let Some(cutoff) = config.classical_cutoff {
+            if now >= cutoff && receipt.time >= cutoff {
+                continue;
+            }
+        }
+        let witness_key = PublicKey::parse(&receipt.witness)?;
+        let signature = SignatureBytes::parse(witness_key.algorithm(), &receipt.sig.sig)?;
+        let message = signing_bytes(SignatureType::Receipt, &receipt.canonical_body);
+        if !backend.verify(&witness_key, &message, signature.bytes())? {
+            return Err(Error::new(
+                ErrorCode::BadSignature,
+                "witness receipt signature is invalid",
+            ));
+        }
+        anchored_by_target
+            .get_mut(receipt.id.as_str())
+            .expect("target id checked above")
+            .insert(receipt.witness.clone());
+    }
+
+    Ok(anchored_by_target
+        .values()
+        .all(|witnesses| witnesses.len() >= config.anchor_threshold))
+}
