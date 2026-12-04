@@ -1,0 +1,31 @@
+{
+  "name": "policyunmet-missing-qr",
+  "clauses": [
+    "KG-28",
+    "KG-29"
+  ],
+  "kind": "policy",
+  "expect": "KG_POLICY_UNMET",
+  "policy": {
+    "k": 2,
+    "min_q": 1,
+    "allow": [
+      "ed25519",
+      "ml-dsa-65"
+    ],
+    "classical_cutoff": null
+  },
+  "signers": [
+    {
+      "id": "a",
+      "alg": "ed25519",
+      "is_qr": false
+    },
+    {
+      "id": "c",
+      "alg": "ed25519",
+      "is_qr": false
+    }
+  ],
+  "now": 50
+}

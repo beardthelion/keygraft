@@ -463,6 +463,11 @@ dependencies = [
 [[package]]
 name = "keygraft-check"
 version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "keygraft-cli"

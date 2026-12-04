@@ -1,0 +1,45 @@
+{
+  "name": "policyinvalid-zero-k",
+  "clauses": [
+    "KG-30"
+  ],
+  "kind": "policy",
+  "expect": "KG_POLICY_INVALID",
+  "policy": {
+    "k": 0,
+    "min_q": 0,
+    "allow": [
+      "ed25519",
+      "ml-dsa-65"
+    ],
+    "classical_cutoff": null
+  },
+  "signers": [
+    {
+      "id": "ed1",
+      "alg": "ed25519",
+      "is_qr": false
+    },
+    {
+      "id": "ed2",
+      "alg": "ed25519",
+      "is_qr": false
+    },
+    {
+      "id": "ed3",
+      "alg": "ed25519",
+      "is_qr": false
+    },
+    {
+      "id": "pq1",
+      "alg": "ml-dsa-65",
+      "is_qr": true
+    },
+    {
+      "id": "pq2",
+      "alg": "ml-dsa-65",
+      "is_qr": true
+    }
+  ],
+  "now": 0
+}

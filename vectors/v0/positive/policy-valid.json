@@ -1,0 +1,37 @@
+{
+  "name": "policy-valid",
+  "clauses": [
+    "KG-28",
+    "KG-29",
+    "KG-32"
+  ],
+  "kind": "policy",
+  "expect": "valid",
+  "policy": {
+    "k": 2,
+    "min_q": 1,
+    "allow": [
+      "ed25519",
+      "ml-dsa-65"
+    ],
+    "classical_cutoff": null
+  },
+  "signers": [
+    {
+      "id": "a",
+      "alg": "ed25519",
+      "is_qr": false
+    },
+    {
+      "id": "b",
+      "alg": "ml-dsa-65",
+      "is_qr": true
+    },
+    {
+      "id": "c",
+      "alg": "ed25519",
+      "is_qr": false
+    }
+  ],
+  "now": 50
+}

@@ -12,6 +12,7 @@ use keygraft::registry::Algorithm;
 const SEED: [u8; 32] = [7u8; 32];
 const BODY: &[u8] = br#"{"created":1,"did":"did:key:zexample","keys":[],"next":"uEiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","prev":null,"seq":0,"type":"binding","v":0}"#;
 
+#[cfg(all(feature = "backend-aws-lc", feature = "backend-rustcrypto"))]
 fn algorithms() -> [Algorithm; 4] {
     [
         Algorithm::Ed25519,

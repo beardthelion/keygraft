@@ -1,0 +1,37 @@
+{
+  "name": "policy-example-hybrid-signer",
+  "clauses": [
+    "KG-28",
+    "KG-29",
+    "KG-32"
+  ],
+  "kind": "policy",
+  "expect": "valid",
+  "policy": {
+    "k": 2,
+    "min_q": 1,
+    "allow": [
+      "ed25519",
+      "ssh-mldsa44-ed25519"
+    ],
+    "classical_cutoff": 100
+  },
+  "signers": [
+    {
+      "id": "ed1",
+      "alg": "ed25519",
+      "is_qr": false
+    },
+    {
+      "id": "ed2",
+      "alg": "ed25519",
+      "is_qr": false
+    },
+    {
+      "id": "hybrid",
+      "alg": "ssh-mldsa44-ed25519",
+      "is_qr": true
+    }
+  ],
+  "now": 50
+}

@@ -1,0 +1,38 @@
+# keygraft conformance vectors
+
+`v0/` contains versioned JSON vectors for draft v0 of `docs/SPEC.md`. A vector is a JSON object:
+
+```json
+{
+  "name": "valid-binding",
+  "kind": "verify",
+  "expect": "valid",
+  "clauses": ["KG-1"],
+  "log": ["{\"body\":...,\"sigs\":[...]}"],
+  "receipts": [],
+  "config": {
+    "cutoff": null,
+    "witnesses": [],
+    "anchor_threshold": 0,
+    "disabled_algorithms": []
+  }
+}
+```
+
+Fields:
+
+- `kind`: `verify`, `policy`, or `fork`.
+- `expect`: `valid` or the exact `KG_*` error code.
+- `clauses`: spec clauses exercised by the vector.
+- `log` and `receipts`: envelope JSON encoded as strings. Keeping envelopes as strings preserves whitespace, duplicate keys, and other non-canonical byte sequences needed by negative vectors.
+- `policy`, `signers`, and `now`: inputs for `kind: "policy"`.
+- `first_log` and `rival_log`: inputs for `kind: "fork"`.
+- `disabled_algorithms`: registered algorithms the target verifier does not implement. This is how `KG_UNSUPPORTED_ALG` is tested while allowing full implementations to support optional ML-DSA parameter sets.
+
+Run the reference implementation:
+
+```sh
+cargo run -p keygraft-check -- --bin target/debug/keygraft --vectors vectors/v0
+```
+
+The runner exits 0 only when every vector produces its exact expected result and prints a clause-by-clause table. Some spec clauses are operational or informational rather than wire-visible (`KG-20`, `KG-25`, `KG-35`, and `KG-36`); those are covered by implementation tests, review, or this vector suite itself rather than a standalone vector. `KG-6` and `KG-12` are exercised in the crate's unit tests as well as indirectly by the length-cap and signature-verification vectors.

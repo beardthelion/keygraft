@@ -69,7 +69,7 @@ pub fn verify_log(
 
     let mut records = Vec::with_capacity(envelope_bytes.len());
     for bytes in envelope_bytes {
-        records.push(validate_envelope(bytes)?);
+        records.push(validate_envelope(bytes, backend)?);
     }
 
     let root_did = RootDid::parse(&records[0].envelope.body.did)?;
@@ -199,7 +199,7 @@ pub fn verify_log(
     })
 }
 
-fn validate_envelope(bytes: &[u8]) -> Result<ValidatedRecord, Error> {
+fn validate_envelope(bytes: &[u8], backend: &dyn CryptoBackend) -> Result<ValidatedRecord, Error> {
     let envelope = Envelope::parse(bytes)?;
     let mut keys = Vec::with_capacity(envelope.body.keys.len());
     let mut unique_keys = HashSet::new();
@@ -210,7 +210,17 @@ fn validate_envelope(bytes: &[u8]) -> Result<ValidatedRecord, Error> {
                 "duplicate key in key set",
             ));
         }
-        keys.push(PublicKey::parse(key_string)?);
+        let key = PublicKey::parse(key_string)?;
+        if !backend.supports(key.algorithm()) {
+            return Err(Error::new(
+                ErrorCode::UnsupportedAlgorithm,
+                format!(
+                    "{} is registered but not implemented by this verifier",
+                    key.algorithm().tag()
+                ),
+            ));
+        }
+        keys.push(key);
     }
     let next = envelope
         .body

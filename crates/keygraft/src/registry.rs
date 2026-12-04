@@ -57,6 +57,19 @@ impl Algorithm {
         base64url_len(self.signature_len())
     }
 
+    pub fn from_tag(tag: &str) -> Result<Self, Error> {
+        match tag {
+            "ed25519" => Ok(Self::Ed25519),
+            "ml-dsa-44" => Ok(Self::MlDsa44),
+            "ml-dsa-65" => Ok(Self::MlDsa65),
+            "ml-dsa-87" => Ok(Self::MlDsa87),
+            _ => Err(Error::new(
+                ErrorCode::UnknownAlgorithm,
+                format!("algorithm tag {tag} is not in the v0 registry"),
+            )),
+        }
+    }
+
     pub fn from_multicodec(code: u64) -> Result<Self, Error> {
         match code {
             0xed => Ok(Self::Ed25519),

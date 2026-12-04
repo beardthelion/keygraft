@@ -1,0 +1,11 @@
+{
+  "name": "noqrkey-ed25519-only",
+  "clauses": [
+    "KG-13"
+  ],
+  "kind": "verify",
+  "expect": "KG_NO_QR_KEY",
+  "log": [
+    "{\"body\":{\"created\":1796426728,\"did\":\"did:key:z6MkjTJY1ECxV8Z1pHZU3VRp86rLizrchrTeDNi3CVnhHjb6\",\"keys\":[\"u7QFKTT_9KWlhIFhFF_blPR7PGd2bIMx4GNCbeldLFZK8QQ\"],\"next\":\"uEiBn-VemILori5iL9kPwZJnbJqEoZ00neiPdXCyljDEgLw\",\"prev\":null,\"seq\":0,\"type\":\"binding\",\"v\":0},\"sigs\":[{\"key\":\"u7QFKTT_9KWlhIFhFF_blPR7PGd2bIMx4GNCbeldLFZK8QQ\",\"sig\":\"RvFZ9PNK0b7Euu74Tp9vZTA78rTGfOTjqVu5kBioPzr_3vuNPvg08gVUJKtKewi-Blmncn19SH6FNLB4yJD6Bg\"}]}"
+  ]
+}

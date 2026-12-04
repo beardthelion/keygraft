@@ -67,6 +67,8 @@ enum Commands {
         witness: Vec<String>,
         #[arg(long, default_value_t = 0)]
         anchor_threshold: usize,
+        #[arg(long, hide = true)]
+        disable_alg: Vec<String>,
         #[arg(long)]
         json: bool,
     },
@@ -198,6 +200,7 @@ fn run(cli: Cli) -> Result<String, CliFailure> {
             cutoff,
             witness,
             anchor_threshold,
+            disable_alg,
             json,
         } => verify_command(
             &log,
@@ -206,6 +209,7 @@ fn run(cli: Cli) -> Result<String, CliFailure> {
             cutoff,
             witness,
             anchor_threshold,
+            disable_alg,
             json,
         ),
         Commands::PolicyEval {
@@ -214,6 +218,50 @@ fn run(cli: Cli) -> Result<String, CliFailure> {
             now,
             json,
         } => policy_eval(&policy, &signers, now, json),
+    }
+}
+
+struct FilteringBackend {
+    inner: AwsLcBackend,
+    disabled: Vec<Algorithm>,
+}
+
+impl CryptoBackend for FilteringBackend {
+    fn supports(&self, algorithm: Algorithm) -> bool {
+        !self.disabled.contains(&algorithm)
+    }
+
+    fn generate_keypair(
+        &self,
+        algorithm: Algorithm,
+    ) -> Result<keygraft::crypto::GeneratedKeypair, Error> {
+        self.inner.generate_keypair(algorithm)
+    }
+
+    fn public_from_secret(
+        &self,
+        algorithm: Algorithm,
+        secret_key: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        self.inner.public_from_secret(algorithm, secret_key)
+    }
+
+    fn sign(
+        &self,
+        algorithm: Algorithm,
+        secret_key: &[u8],
+        message: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        self.inner.sign(algorithm, secret_key, message)
+    }
+
+    fn verify(
+        &self,
+        public_key: &PublicKey,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<bool, Error> {
+        self.inner.verify(public_key, message, signature)
     }
 }
 
@@ -335,8 +383,17 @@ fn verify_command(
     cutoff: Option<u64>,
     witnesses: Vec<String>,
     anchor_threshold: usize,
+    disabled_algorithm_tags: Vec<String>,
     json_output: bool,
 ) -> Result<String, CliFailure> {
+    let disabled_algorithms = disabled_algorithm_tags
+        .iter()
+        .map(|tag| Algorithm::from_tag(tag).map_err(CliFailure::keygraft))
+        .collect::<Result<Vec<_>, _>>()?;
+    let backend = FilteringBackend {
+        inner: backend(),
+        disabled: disabled_algorithms,
+    };
     let log = read_log(log_path)?;
     let receipts = receipts_path
         .map(read_json_array_bytes)
@@ -357,7 +414,7 @@ fn verify_command(
         state_ref,
         unix_now(),
         &config,
-        &backend(),
+        &backend,
     );
     if let (Some(path), Some(state)) = (state_path, state.as_ref()) {
         save_state(path, state)?;
@@ -547,6 +604,9 @@ fn read_json_array_bytes_from(raw: &[u8]) -> Result<Vec<Vec<u8>>, CliFailure> {
     values
         .iter()
         .map(|value| {
+            if let Some(encoded_envelope) = value.as_str() {
+                return Ok(encoded_envelope.as_bytes().to_vec());
+            }
             serde_json::to_vec(value).map_err(|_| {
                 CliFailure::keygraft(Error::new(
                     ErrorCode::BadEncoding,

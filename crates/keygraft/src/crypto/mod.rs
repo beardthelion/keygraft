@@ -41,6 +41,10 @@ pub struct GeneratedKeypair {
 }
 
 pub trait CryptoBackend: Send + Sync {
+    fn supports(&self, _algorithm: Algorithm) -> bool {
+        true
+    }
+
     fn generate_keypair(&self, algorithm: Algorithm) -> Result<GeneratedKeypair, Error>;
     fn public_from_secret(&self, algorithm: Algorithm, secret_key: &[u8])
         -> Result<Vec<u8>, Error>;
@@ -69,6 +73,10 @@ impl<T> CryptoBackend for Box<T>
 where
     T: CryptoBackend + ?Sized,
 {
+    fn supports(&self, algorithm: Algorithm) -> bool {
+        (**self).supports(algorithm)
+    }
+
     fn generate_keypair(&self, algorithm: Algorithm) -> Result<GeneratedKeypair, Error> {
         (**self).generate_keypair(algorithm)
     }
