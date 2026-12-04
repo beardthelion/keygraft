@@ -77,6 +77,29 @@ fn verify_failure_exits_one_with_stable_error_code() {
 }
 
 #[test]
+fn object_array_logs_cannot_hide_duplicate_json_keys() {
+    let dir = tempdir("duplicate-log-encoding");
+    run_ok(&dir, &["init", "--keys", "keys.json"]);
+    run_ok(&dir, &["bind", "--keys", "keys.json", "--log", "log.json"]);
+    let log = fs::read_to_string(dir.join("log.json")).unwrap();
+    let encoded = serde_json::from_str::<Vec<String>>(&log).unwrap();
+    let envelope: serde_json::Value = serde_json::from_str(&encoded[0]).unwrap();
+    let object_log = serde_json::to_string(&vec![envelope]).unwrap();
+    let duplicated = object_log.replacen("\"v\":0", "\"v\":0,\"v\":0", 1);
+    assert_ne!(object_log, duplicated);
+    fs::write(dir.join("log.json"), duplicated).unwrap();
+    let output = bin()
+        .current_dir(&dir)
+        .args(["verify", "log.json", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(stdout["error_code"], "KG_BAD_ENCODING");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn policy_eval_reports_success_and_failure() {
     let dir = tempdir("policy");
     fs::write(

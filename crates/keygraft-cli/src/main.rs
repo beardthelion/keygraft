@@ -611,15 +611,16 @@ fn read_json_array_bytes_from(raw: &[u8]) -> Result<Vec<Vec<u8>>, CliFailure> {
     values
         .iter()
         .map(|value| {
-            if let Some(encoded_envelope) = value.as_str() {
-                return Ok(encoded_envelope.as_bytes().to_vec());
-            }
-            serde_json::to_vec(value).map_err(|_| {
-                CliFailure::keygraft(Error::new(
-                    ErrorCode::BadEncoding,
-                    "could not re-serialize envelope",
-                ))
-            })
+            value
+                .as_str()
+                .map(str::as_bytes)
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| {
+                    CliFailure::keygraft(Error::new(
+                        ErrorCode::BadEncoding,
+                        "portable log entries must be envelope JSON strings",
+                    ))
+                })
         })
         .collect()
 }
@@ -627,10 +628,10 @@ fn read_json_array_bytes_from(raw: &[u8]) -> Result<Vec<Vec<u8>>, CliFailure> {
 fn write_log(path: &Path, envelopes: &[Vec<u8>]) -> Result<(), CliFailure> {
     let mut values = Vec::with_capacity(envelopes.len());
     for envelope in envelopes {
-        values.push(
-            serde_json::from_slice::<serde_json::Value>(envelope)
-                .map_err(|err| CliFailure::Usage(format!("internal envelope JSON error: {err}")))?,
-        );
+        values.push(serde_json::Value::String(
+            String::from_utf8(envelope.clone())
+                .map_err(|_| CliFailure::Usage("internal envelope is not UTF-8".into()))?,
+        ));
     }
     fs::write(
         path,
