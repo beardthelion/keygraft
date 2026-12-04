@@ -6,11 +6,20 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["backend-aws-lc"]
+backend-aws-lc = ["dep:aws-lc-rs"]
+backend-rustcrypto = ["dep:ed25519-dalek", "dep:ml-dsa", "dep:rand"]
+
 [dependencies]
 pqpolicy = { path = "../pqpolicy" }
 base64 = "=0.22.1"
 bs58 = "=0.5.1"
 sha2 = "=0.10.9"
+aws-lc-rs = { version = "=1.18.0", optional = true }
+ed25519-dalek = { version = "=2.2.0", optional = true }
+ml-dsa = { version = "=0.1.2", optional = true }
+rand = { version = "=0.8.5", optional = true }
 
 [dev-dependencies]
 base64 = "=0.22.1"
