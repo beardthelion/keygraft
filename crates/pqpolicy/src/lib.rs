@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod error;
+pub mod ssh;
 
 use std::collections::HashMap;
 
