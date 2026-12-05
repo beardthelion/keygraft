@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod adapter;
 pub mod crypto;
 pub mod error;
 pub mod jcs;
