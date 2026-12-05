@@ -4,6 +4,7 @@ members = [
     "crates/keygraft",
     "crates/keygraft-cli",
     "crates/keygraft-check",
+    "crates/keygraft-witness",
 ]
 resolver = "2"
 

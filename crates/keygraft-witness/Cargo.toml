@@ -1,0 +1,22 @@
+[package]
+name = "keygraft-witness"
+version = "0.1.0"
+description = "Reference post-quantum witness for keygraft pre-break anchoring"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "keygraft-witness"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22.1"
+clap = { version = "4.5.48", features = ["derive"] }
+keygraft = { path = "../keygraft" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+
+[lints]
+workspace = true
