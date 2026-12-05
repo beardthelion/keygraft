@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main, implement-keygraft-mvp]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Format, Clippy, Test, Conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy (all targets & features)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Test workspace (all features, cross-backend)
+        run: cargo test --workspace --all-features
+
+      - name: Run conformance checker (vectors/v0)
+        run: |
+          cargo build --workspace
+          cargo run -p keygraft-check -- --bin target/debug/keygraft --vectors vectors/v0
