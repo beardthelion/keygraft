@@ -1,6 +1,7 @@
 [package]
 name = "keygraft"
 version = "0.1.0"
+description = "Post-quantum did:key binding and pre-rotation log verifier"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,7 +13,7 @@ backend-aws-lc = ["dep:aws-lc-rs"]
 backend-rustcrypto = ["dep:ed25519-dalek", "dep:ml-dsa", "dep:getrandom"]
 
 [dependencies]
-pqpolicy = { path = "../pqpolicy" }
+pqpolicy = { version = "0.1.0", path = "../pqpolicy" }
 base64 = "0.22.1"
 bs58 = "0.5.1"
 sha2 = "0.10.9"
