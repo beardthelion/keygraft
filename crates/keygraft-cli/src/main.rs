@@ -552,8 +552,14 @@ fn verify_command(
         &config,
         &backend,
     );
-    if let (Some(path), Some(state)) = (state_path, state.as_ref()) {
-        save_state(path, state)?;
+    let should_save = match &result {
+        Ok(_) => true,
+        Err(error) => error.code() == ErrorCode::Fork,
+    };
+    if should_save {
+        if let (Some(path), Some(state)) = (state_path, state.as_ref()) {
+            save_state(path, state)?;
+        }
     }
     let output = result.map_err(CliFailure::keygraft)?;
     if json_output {

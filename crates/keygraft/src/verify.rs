@@ -52,6 +52,11 @@ struct ValidatedRecord {
     next: Option<Commitment>,
 }
 
+#[derive(Default)]
+struct PendingState {
+    first_seen: HashMap<(String, u64), String>,
+}
+
 pub fn verify_log(
     envelope_bytes: &[&[u8]],
     receipt_bytes: &[&[u8]],
@@ -73,6 +78,7 @@ pub fn verify_log(
     }
 
     let root_did = RootDid::parse(&records[0].envelope.body.did)?;
+    let mut pending_state = PendingState::default();
     let mut revoked = false;
     let mut forked = false;
 
@@ -143,20 +149,8 @@ pub fn verify_log(
 
         let record_id = record.envelope.record_id().as_str();
         if let Some(state) = state.as_deref_mut() {
-            match state.first_seen(&body.did, body.seq) {
-                None => {
-                    state.remember(&body.did, body.seq, record_id);
-                }
-                Some(existing) if existing == record_id => {}
-                Some(_) => {
-                    state.mark_forked(&body.did);
-                    return Err(Error::new(
-                        ErrorCode::Fork,
-                        "conflicting valid record for DID and seq",
-                    ));
-                }
-            }
-            forked |= state.is_forked(&body.did);
+            forked |=
+                check_state_record(state, &mut pending_state, &body.did, body.seq, record_id)?;
         }
 
         if body.record_type == SignatureType::Revocation {
@@ -182,6 +176,12 @@ pub fn verify_log(
             ErrorCode::NotAnchored,
             "required witness anchor evidence is missing or too late",
         ));
+    }
+
+    if let Some(state) = state {
+        for ((did, seq), record_id) in pending_state.first_seen {
+            state.remember(&did, seq, &record_id);
+        }
     }
 
     let next = if revoked { None } else { last.next.clone() };
@@ -223,11 +223,49 @@ fn validate_envelope(bytes: &[u8], backend: &dyn CryptoBackend) -> Result<Valida
         .as_deref()
         .map(Commitment::parse)
         .transpose()?;
+    preflight_signature_lengths(&envelope, &keys)?;
     Ok(ValidatedRecord {
         envelope,
         keys,
         next,
     })
+}
+
+fn preflight_signature_lengths(envelope: &Envelope, keys: &[PublicKey]) -> Result<(), Error> {
+    for sig_entry in &envelope.sigs {
+        if let Some(key) = keys.iter().find(|key| key.multibase() == sig_entry.key) {
+            SignatureBytes::parse(key.algorithm(), &sig_entry.sig)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_state_record(
+    state: &mut dyn VerifierState,
+    pending: &mut PendingState,
+    did: &str,
+    seq: u64,
+    record_id: &str,
+) -> Result<bool, Error> {
+    let existing = state
+        .first_seen(did, seq)
+        .or_else(|| pending.first_seen.get(&(did.to_owned(), seq)).cloned());
+    match existing {
+        None => {
+            pending
+                .first_seen
+                .insert((did.to_owned(), seq), record_id.to_owned());
+        }
+        Some(existing) if existing == record_id => {}
+        Some(_) => {
+            state.mark_forked(did);
+            return Err(Error::new(
+                ErrorCode::Fork,
+                "conflicting valid record for DID and seq",
+            ));
+        }
+    }
+    Ok(state.is_forked(did))
 }
 
 fn check_key_set(record: &ValidatedRecord, _binding: bool) -> Result<(), Error> {

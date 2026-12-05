@@ -268,6 +268,20 @@ fn rotate_resumes_when_log_advanced_before_key_store_update() {
 }
 
 #[test]
+fn failed_verification_does_not_create_or_update_state_file() {
+    let dir = tempdir("failed-state");
+    fs::write(dir.join("bad.json"), "not json").unwrap();
+    let output = bin()
+        .current_dir(&dir)
+        .args(["verify", "bad.json", "--state", "state.json", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!dir.join("state.json").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn policy_eval_reports_success_and_failure() {
     let dir = tempdir("policy");
     fs::write(

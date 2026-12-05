@@ -498,7 +498,6 @@ fn oversize_envelope_is_rejected_before_parsing() {
     assert_eq!(err.code(), ErrorCode::BadEncoding);
 }
 
-
 struct DisabledAlgorithmBackend {
     inner: AwsLcBackend,
     disabled: Algorithm,
@@ -638,4 +637,87 @@ fn all_signature_lengths_are_checked_before_verification() {
         0,
         "verification ran before every signature length was checked"
     );
+}
+
+#[test]
+fn later_record_signature_lengths_are_checked_before_any_verification() {
+    let k0 = keyset(80);
+    let k1 = keyset(81);
+    let k2 = keyset(82);
+    let did = did_for_ed(&k0.ed);
+    let (binding_body, binding_env) = binding(&k0, &k1.strings(), 10);
+    let binding_id = id_for_body(&binding_body);
+    let (_rotation_body, rotation_env) = rotation(&k1, &did, 1, &binding_id, &k2.strings(), 11);
+    let text = String::from_utf8(rotation_env).unwrap();
+    let key_pos = text
+        .find(&format!(r#""key":"{}""#, k1.pq.public.multibase()))
+        .unwrap();
+    let sig_marker = r#""sig":""#;
+    let sig_start = text[key_pos..].find(sig_marker).unwrap() + key_pos + sig_marker.len();
+    let mut truncated = text.into_bytes();
+    truncated.remove(sig_start);
+
+    let backend = CountingBackend {
+        inner: backend(),
+        verifies: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let refs = [binding_env.as_slice(), truncated.as_slice()];
+    let err = verify_log(&refs, &[], None, 100, &VerifierConfig::default(), &backend).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::BadLength);
+    assert_eq!(
+        backend.verifies.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "verification ran before every record signature length was checked"
+    );
+}
+
+#[test]
+fn failed_unanchored_verification_does_not_remember_first_seen_state() {
+    let k0 = keyset(83);
+    let k1 = keyset(84);
+    let (_body, binding_env) = binding(&k0, &k1.strings(), 10);
+    let did = did_for_ed(&k0.ed);
+    let mut state = InMemoryState::new();
+    let refs = [binding_env.as_slice()];
+    let config = VerifierConfig {
+        classical_cutoff: Some(200),
+        trusted_witnesses: Vec::new(),
+        anchor_threshold: 1,
+    };
+    let err = verify_log(&refs, &[], Some(&mut state), 300, &config, &backend()).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotAnchored);
+    assert_eq!(state.first_seen(&did, 0), None);
+}
+
+#[test]
+fn failed_suffix_verification_does_not_remember_valid_prefix() {
+    let k0 = keyset(85);
+    let k1 = keyset(86);
+    let k2 = keyset(87);
+    let did = did_for_ed(&k0.ed);
+    let (binding_body, binding_env) = binding(&k0, &k1.strings(), 10);
+    let binding_id = id_for_body(&binding_body);
+    let (_rotation_body, rotation_env) = rotation(&k1, &did, 1, &binding_id, &k2.strings(), 11);
+    let text = String::from_utf8(rotation_env).unwrap();
+    let key_pos = text
+        .find(&format!(r#""key":"{}""#, k1.pq.public.multibase()))
+        .unwrap();
+    let sig_marker = r#""sig":""#;
+    let sig_start = text[key_pos..].find(sig_marker).unwrap() + key_pos + sig_marker.len();
+    let mut truncated = text.into_bytes();
+    truncated.remove(sig_start);
+
+    let mut state = InMemoryState::new();
+    let refs = [binding_env.as_slice(), truncated.as_slice()];
+    let err = verify_log(
+        &refs,
+        &[],
+        Some(&mut state),
+        100,
+        &VerifierConfig::default(),
+        &backend(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::BadLength);
+    assert_eq!(state.first_seen(&did, 0), None);
 }
