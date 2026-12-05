@@ -1,3 +1,12 @@
+//! Application adapter boundary for identities whose logs are stored outside this crate.
+//!
+//! The v0 boundary is identity resolution: an application provides access to its
+//! stored logs and receives the verified keygraft output. Artifact signature
+//! formats remain application protocol decisions. In particular, resolving the
+//! current key set does not retrofit Twigpine's single-Ed25519 HTTP signature
+//! format; that integration first needs an algorithm-aware artifact signature
+//! design.
+
 use std::fmt::{Display, Formatter};
 
 use crate::crypto::CryptoBackend;
