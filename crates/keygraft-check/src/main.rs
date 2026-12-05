@@ -31,6 +31,8 @@ struct Vector {
     #[serde(default)]
     rival_log: Vec<String>,
     #[serde(default)]
+    revisit_log: Vec<String>,
+    #[serde(default)]
     config: VectorConfig,
     #[serde(default)]
     policy: Option<serde_json::Value>,
@@ -49,6 +51,22 @@ struct VectorConfig {
     anchor_threshold: usize,
     #[serde(default)]
     disabled_algorithms: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Manifest {
+    version: u64,
+    clauses: BTreeMap<String, ManifestClause>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ManifestClause {
+    coverage: String,
+    #[serde(default)]
+    vectors: Vec<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    reason: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -84,13 +102,20 @@ fn run(args: &Args) -> Result<usize, String> {
         return Err(format!("no vectors found under {}", args.vectors.display()));
     }
 
-    let mut failures = 0;
-    let mut clause_results: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let manifest = load_manifest(&args.vectors)?;
+    let mut vectors = Vec::new();
     for path in paths {
         let vector: Vector = serde_json::from_slice(
             &fs::read(&path).map_err(|err| format!("cannot read {}: {err}", path.display()))?,
         )
         .map_err(|err| format!("invalid vector {}: {err}", path.display()))?;
+        vectors.push(vector);
+    }
+    validate_manifest(&manifest, &vectors)?;
+
+    let mut failures = 0;
+    let mut clause_results: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for vector in vectors {
         let outcome = run_vector(&args.bin, &vector);
         let passed = outcome
             .as_ref()
@@ -128,6 +153,66 @@ fn run(args: &Args) -> Result<usize, String> {
     Ok(failures)
 }
 
+fn load_manifest(root: &Path) -> Result<Manifest, String> {
+    let path = root.join("manifest.json");
+    let manifest: Manifest = serde_json::from_slice(
+        &fs::read(&path).map_err(|err| format!("cannot read {}: {err}", path.display()))?,
+    )
+    .map_err(|err| format!("invalid vector manifest {}: {err}", path.display()))?;
+    if manifest.version != 0 {
+        return Err(format!(
+            "unsupported vector manifest version {}",
+            manifest.version
+        ));
+    }
+    Ok(manifest)
+}
+
+fn validate_manifest(manifest: &Manifest, vectors: &[Vector]) -> Result<(), String> {
+    let mut by_name = BTreeMap::new();
+    for vector in vectors {
+        if by_name.insert(vector.name.clone(), vector).is_some() {
+            return Err(format!("duplicate vector name {}", vector.name));
+        }
+    }
+    for index in 1..=36 {
+        let clause = format!("KG-{index}");
+        if !manifest.clauses.contains_key(&clause) {
+            return Err(format!("manifest lacks required clause {clause}"));
+        }
+    }
+    for (clause, entry) in &manifest.clauses {
+        match entry.coverage.as_str() {
+            "vector" => {
+                if entry.vectors.is_empty() {
+                    return Err(format!("manifest clause {clause} has no exercising vector"));
+                }
+                for name in &entry.vectors {
+                    let vector = by_name.get(name).ok_or_else(|| {
+                        format!("manifest clause {clause} names missing vector {name}")
+                    })?;
+                    if !vector.clauses.contains(clause) {
+                        return Err(format!(
+                            "manifest clause {clause} names vector {name}, but that vector does not claim {clause}"
+                        ));
+                    }
+                }
+            }
+            "non-vector" => {
+                if !entry.vectors.is_empty() {
+                    return Err(format!("non-vector manifest clause {clause} names vectors"));
+                }
+            }
+            coverage => {
+                return Err(format!(
+                    "manifest clause {clause} has unknown coverage {coverage}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn run_vector(binary: &Path, vector: &Vector) -> Result<String, String> {
     let dir = std::env::temp_dir().join(format!(
         "keygraft-check-{}-{}",
@@ -144,6 +229,7 @@ fn run_vector(binary: &Path, vector: &Vector) -> Result<String, String> {
         "verify" => run_verify_vector(binary, vector, &dir),
         "policy" => run_policy_vector(binary, vector, &dir),
         "fork" => run_fork_vector(binary, vector, &dir),
+        "forked-branch" => run_forked_branch_vector(binary, vector, &dir),
         kind => Err(format!("unknown vector kind {kind}")),
     };
     let _ = fs::remove_dir_all(&dir);
@@ -222,6 +308,48 @@ fn run_fork_vector(binary: &Path, vector: &Vector, dir: &Path) -> Result<String,
     command
         .arg("verify")
         .arg(rival)
+        .arg("--state")
+        .arg(state)
+        .arg("--json");
+    command_output(command)
+}
+
+fn run_forked_branch_vector(binary: &Path, vector: &Vector, dir: &Path) -> Result<String, String> {
+    let state = dir.join("state.json");
+    let first = write_json_file(dir, "first.json", &json!(vector.first_log))?;
+    let first_output = Command::new(binary)
+        .arg("verify")
+        .arg(&first)
+        .arg("--state")
+        .arg(&state)
+        .arg("--json")
+        .output()
+        .map_err(|err| err.to_string())?;
+    if !first_output.status.success() {
+        return Err(format!(
+            "forked-branch vector first branch did not verify: {}",
+            String::from_utf8_lossy(&first_output.stdout)
+        ));
+    }
+    let rival = write_json_file(dir, "rival.json", &json!(vector.rival_log))?;
+    let outcome = command_output({
+        let mut command = Command::new(binary);
+        command
+            .arg("verify")
+            .arg(&rival)
+            .arg("--state")
+            .arg(&state)
+            .arg("--json");
+        command
+    })?;
+    if outcome != "KG_FORK" {
+        return Err(format!("rival branch outcome was {outcome}, not KG_FORK"));
+    }
+    let revisit = write_json_file(dir, "revisit.json", &json!(vector.revisit_log))?;
+    let mut command = Command::new(binary);
+    command
+        .arg("verify")
+        .arg(revisit)
         .arg("--state")
         .arg(state)
         .arg("--json");

@@ -396,6 +396,51 @@ fn forked_valid_binding_is_detected_from_state() {
 }
 
 #[test]
+fn forked_identity_rejects_branch_logs_after_fork() {
+    let shared_ed = test_key(Algorithm::Ed25519, 90);
+    let first = keyset_with_ed(&shared_ed, 91);
+    let rival = keyset_with_ed(&shared_ed, 92);
+    let first_next = keyset(93).strings();
+    let rival_next = keyset(94).strings();
+    let (_first_body, first_env) = binding(&first, &first_next, 10);
+    let (_rival_body, rival_env) = binding(&rival, &rival_next, 10);
+
+    let mut state = InMemoryState::new();
+    let first_refs = [first_env.as_slice()];
+    verify_log(
+        &first_refs,
+        &[],
+        Some(&mut state),
+        300,
+        &VerifierConfig::default(),
+        &backend(),
+    )
+    .unwrap();
+    let rival_refs = [rival_env.as_slice()];
+    let err = verify_log(
+        &rival_refs,
+        &[],
+        Some(&mut state),
+        300,
+        &VerifierConfig::default(),
+        &backend(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Fork);
+
+    let err = verify_log(
+        &first_refs,
+        &[],
+        Some(&mut state),
+        300,
+        &VerifierConfig::default(),
+        &backend(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Fork);
+}
+
+#[test]
 fn first_seen_state_is_not_anchor_evidence() {
     let k0 = keyset(60);
     let k1 = keyset(61);

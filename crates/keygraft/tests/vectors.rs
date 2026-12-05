@@ -136,9 +136,90 @@ fn fork_outcome(vector: &serde_json::Value, inner: &dyn CryptoBackend) -> String
     }
 }
 
+fn forked_branch_outcome(vector: &serde_json::Value, inner: &dyn CryptoBackend) -> String {
+    let first = strings(vector, "first_log");
+    let rival = strings(vector, "rival_log");
+    let revisit = strings(vector, "revisit_log");
+    let (config, disabled) = config(vector);
+    let backend = FilteringBackend { inner, disabled };
+    let first_refs = first.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let rival_refs = rival.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let revisit_refs = revisit.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let mut state = InMemoryState::new();
+    if verify_log(&first_refs, &[], Some(&mut state), 1000, &config, &backend).is_err() {
+        return "first branch invalid".to_owned();
+    }
+    match verify_log(&rival_refs, &[], Some(&mut state), 1000, &config, &backend) {
+        Err(error) if error.code() == keygraft::ErrorCode::Fork => {}
+        Err(error) => return format!("rival failed with {}", error.code().as_str()),
+        Ok(_) => return "rival branch accepted".to_owned(),
+    }
+    match verify_log(
+        &revisit_refs,
+        &[],
+        Some(&mut state),
+        1000,
+        &config,
+        &backend,
+    ) {
+        Ok(_) => "valid".to_owned(),
+        Err(error) => error.code().as_str().to_owned(),
+    }
+}
+
+fn validate_manifest(root: &Path) {
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("manifest.json")).expect("read vector manifest"),
+    )
+    .expect("parse vector manifest");
+    assert_eq!(manifest["version"], 0);
+    let clauses = manifest["clauses"].as_object().unwrap();
+    let mut vectors = std::collections::BTreeMap::new();
+    for directory in ["positive", "negative"] {
+        for entry in std::fs::read_dir(root.join(directory)).unwrap() {
+            let vector: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap();
+            let name = vector["name"].as_str().unwrap().to_owned();
+            assert!(
+                vectors.insert(name.clone(), vector).is_none(),
+                "duplicate vector {name}"
+            );
+        }
+    }
+    for index in 1..=36 {
+        let clause = format!("KG-{index}");
+        assert!(clauses.contains_key(&clause), "manifest lacks {clause}");
+    }
+    for (clause, entry) in clauses {
+        match entry["coverage"].as_str().unwrap() {
+            "vector" => {
+                let names = entry["vectors"].as_array().unwrap();
+                assert!(!names.is_empty(), "{clause} has no exercising vector");
+                for name in names {
+                    let name = name.as_str().unwrap();
+                    let vector = vectors
+                        .get(name)
+                        .unwrap_or_else(|| panic!("{clause} names missing vector {name}"));
+                    assert!(
+                        vector["clauses"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|value| value.as_str() == Some(clause)),
+                        "{clause} names vector {name}, but that vector does not claim it"
+                    );
+                }
+            }
+            "non-vector" => assert!(entry["vectors"].as_array().is_none_or(Vec::is_empty)),
+            coverage => panic!("{clause} has unknown coverage {coverage}"),
+        }
+    }
+}
+
 #[test]
 fn v0_verify_vectors_agree_across_backends() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/v0");
+    validate_manifest(&root);
     let aws = AwsLcBackend.backend();
     let rust = RustCryptoBackend.backend();
     let mut count = 0usize;
@@ -159,10 +240,10 @@ fn v0_verify_vectors_agree_across_backends() {
                 .and_then(serde_json::Value::as_str)
                 .unwrap();
             for (backend_name, backend) in [("aws-lc-rs", &aws), ("rustcrypto", &rust)] {
-                let actual = if kind == "fork" {
-                    fork_outcome(&vector, backend.as_ref())
-                } else {
-                    verify_outcome(&vector, "log", backend.as_ref())
+                let actual = match kind {
+                    "fork" => fork_outcome(&vector, backend.as_ref()),
+                    "forked-branch" => forked_branch_outcome(&vector, backend.as_ref()),
+                    _ => verify_outcome(&vector, "log", backend.as_ref()),
                 };
                 assert_eq!(
                     actual,
@@ -178,7 +259,7 @@ fn v0_verify_vectors_agree_across_backends() {
         }
     }
     assert!(
-        count >= 29,
+        count >= 32,
         "expected the v0 vector suite to be loaded, got {count}"
     );
 }

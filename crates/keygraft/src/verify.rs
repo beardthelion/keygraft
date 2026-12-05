@@ -78,6 +78,15 @@ pub fn verify_log(
     }
 
     let root_did = RootDid::parse(&records[0].envelope.body.did)?;
+    if state
+        .as_deref()
+        .is_some_and(|state| state.is_forked(root_did.as_str()))
+    {
+        return Err(Error::new(
+            ErrorCode::Fork,
+            "identity is already marked forked",
+        ));
+    }
     let mut pending_state = PendingState::default();
     let mut revoked = false;
     let mut forked = false;

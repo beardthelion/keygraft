@@ -1,0 +1,269 @@
+{
+  "version": 0,
+  "clauses": {
+    "KG-1": {
+      "coverage": "vector",
+      "vectors": [
+        "baddid-root-mismatch",
+        "valid-binding"
+      ]
+    },
+    "KG-2": {
+      "coverage": "vector",
+      "vectors": [
+        "valid-binding"
+      ]
+    },
+    "KG-3": {
+      "coverage": "vector",
+      "vectors": [
+        "badkeylength-nonminimal-varint",
+        "badkeylength-public-key",
+        "unknownalgorithm-key"
+      ]
+    },
+    "KG-4": {
+      "coverage": "vector",
+      "vectors": [
+        "valid-binding"
+      ]
+    },
+    "KG-5": {
+      "coverage": "vector",
+      "vectors": [
+        "unsupportedalgorithm-ml-dsa-44-disabled",
+        "valid-binding"
+      ]
+    },
+    "KG-6": {
+      "coverage": "vector",
+      "vectors": [
+        "badkeylength-nonminimal-varint",
+        "badkeylength-public-key"
+      ]
+    },
+    "KG-7": {
+      "coverage": "vector",
+      "vectors": [
+        "badkeylength-signature"
+      ]
+    },
+    "KG-8": {
+      "coverage": "vector",
+      "vectors": [
+        "badencoding-keyset-over-eight",
+        "badencoding-oversize",
+        "valid-binding"
+      ]
+    },
+    "KG-9": {
+      "coverage": "vector",
+      "vectors": [
+        "badencoding-duplicate-key",
+        "badencoding-float",
+        "badencoding-unknown-field",
+        "valid-binding"
+      ]
+    },
+    "KG-10": {
+      "coverage": "vector",
+      "vectors": [
+        "badencoding-noncanonical-json",
+        "valid-binding"
+      ]
+    },
+    "KG-11": {
+      "coverage": "vector",
+      "vectors": [
+        "badsignature-corrupted",
+        "badsignature-cross-type-replay",
+        "valid-binding"
+      ]
+    },
+    "KG-12": {
+      "coverage": "vector",
+      "vectors": [
+        "badsignature-cross-type-replay"
+      ]
+    },
+    "KG-13": {
+      "coverage": "vector",
+      "vectors": [
+        "baddid-root-mismatch",
+        "noqrkey-ed25519-only",
+        "signaturecount-missing-pq",
+        "valid-binding"
+      ]
+    },
+    "KG-14": {
+      "coverage": "vector",
+      "vectors": [
+        "fork-divergent-rotation"
+      ]
+    },
+    "KG-15": {
+      "coverage": "vector",
+      "vectors": [
+        "badcommitment-rotation-keys",
+        "valid-rotation"
+      ]
+    },
+    "KG-16": {
+      "coverage": "vector",
+      "vectors": [
+        "valid-rotation"
+      ]
+    },
+    "KG-17": {
+      "coverage": "vector",
+      "vectors": [
+        "afterrevocation-record",
+        "valid-revocation"
+      ]
+    },
+    "KG-18": {
+      "coverage": "vector",
+      "vectors": [
+        "badcommitment-rotation-keys",
+        "valid-binding",
+        "valid-rotation"
+      ]
+    },
+    "KG-19": {
+      "coverage": "vector",
+      "vectors": [
+        "badcommitment-nonsha256-next",
+        "badcommitment-rotation-keys",
+        "valid-rotation"
+      ]
+    },
+    "KG-20": {
+      "coverage": "non-vector",
+      "reason": "Producer key-custody requirement; covered in the reference CLI lifecycle tests and not observable by a language-agnostic verification vector."
+    },
+    "KG-21": {
+      "coverage": "vector",
+      "vectors": [
+        "badchain-sequence-gap",
+        "badchain-wrong-prev",
+        "valid-rotation"
+      ]
+    },
+    "KG-22": {
+      "coverage": "vector",
+      "vectors": [
+        "afterrevocation-record",
+        "badchain-sequence-gap",
+        "badchain-wrong-did",
+        "badchain-wrong-prev",
+        "badsignature-corrupted",
+        "badsignature-cross-type-replay",
+        "signaturecount-extra",
+        "signaturecount-missing-pq",
+        "valid-rotation"
+      ]
+    },
+    "KG-23": {
+      "coverage": "vector",
+      "vectors": [
+        "valid-before-cutoff"
+      ]
+    },
+    "KG-24": {
+      "coverage": "vector",
+      "vectors": [
+        "fork-divergent-rotation",
+        "forked-branch-not-accepted"
+      ]
+    },
+    "KG-25": {
+      "coverage": "vector",
+      "vectors": [
+        "forked-branch-not-accepted"
+      ]
+    },
+    "KG-26": {
+      "coverage": "vector",
+      "vectors": [
+        "valid-binding"
+      ]
+    },
+    "KG-27": {
+      "coverage": "vector",
+      "vectors": [
+        "notanchored-missing-witness",
+        "notanchored-receipt-too-late",
+        "valid-witness-anchor"
+      ]
+    },
+    "KG-28": {
+      "coverage": "vector",
+      "vectors": [
+        "policy-example-cutoff-unmet",
+        "policy-example-gittuf-classical",
+        "policy-example-hybrid-signer",
+        "policy-example-three-qr-unmet",
+        "policy-example-two-qr",
+        "policy-valid",
+        "policyunmet-missing-qr"
+      ]
+    },
+    "KG-29": {
+      "coverage": "vector",
+      "vectors": [
+        "policy-example-cutoff-unmet",
+        "policy-example-gittuf-classical",
+        "policy-example-hybrid-signer",
+        "policy-example-three-qr-unmet",
+        "policy-example-two-qr",
+        "policy-valid",
+        "policyunmet-missing-qr"
+      ]
+    },
+    "KG-30": {
+      "coverage": "vector",
+      "vectors": [
+        "policyinvalid-empty-allow",
+        "policyinvalid-threshold",
+        "policyinvalid-zero-k"
+      ]
+    },
+    "KG-31": {
+      "coverage": "vector",
+      "vectors": [
+        "notanchored-receipt-too-late",
+        "policy-example-cutoff-unmet",
+        "valid-before-cutoff"
+      ]
+    },
+    "KG-32": {
+      "coverage": "vector",
+      "vectors": [
+        "policy-example-gittuf-classical",
+        "policy-example-hybrid-signer",
+        "policy-example-two-qr",
+        "policy-valid"
+      ]
+    },
+    "KG-33": {
+      "coverage": "vector",
+      "vectors": [
+        "badencoding-unknown-version"
+      ]
+    },
+    "KG-34": {
+      "coverage": "vector",
+      "vectors": [
+        "unknownalgorithm-key"
+      ]
+    },
+    "KG-35": {
+      "coverage": "non-vector",
+      "reason": "Informative algorithm-identifier rationale; no independent verifier behavior beyond the registry checks covered by KG-3 and KG-34."
+    },
+    "KG-36": {
+      "coverage": "non-vector",
+      "reason": "Versioning requirement satisfied structurally by this manifest and the versioned checker; no single input vector can exercise future compatibility."
+    }
+  }
+}
