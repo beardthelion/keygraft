@@ -40,10 +40,7 @@ pub struct GeneratedKeypair {
     pub secret_key: Vec<u8>,
 }
 
-pub(crate) fn ensure_supported(
-    backend: &dyn CryptoBackend,
-    key: &PublicKey,
-) -> Result<(), Error> {
+pub(crate) fn ensure_supported(backend: &dyn CryptoBackend, key: &PublicKey) -> Result<(), Error> {
     if backend.supports(key.algorithm()) {
         return Ok(());
     }

@@ -32,7 +32,6 @@ fn registry_signatures_feed_pqpolicy_after_cryptographic_verification() {
     assert_eq!(result.counted_qr, 1);
 }
 
-
 struct DisabledAlgorithmBackend {
     inner: AwsLcBackend,
     disabled: Algorithm,
@@ -92,22 +91,15 @@ fn disabled_policy_signature_algorithm_is_unsupported() {
         .public_from_secret(Algorithm::MlDsa65, &secret)
         .unwrap();
     let public = PublicKey::from_bytes(Algorithm::MlDsa65, public_bytes).unwrap();
-    let signature = backend
-        .sign(Algorithm::MlDsa65, &secret, message)
-        .unwrap();
+    let signature = backend.sign(Algorithm::MlDsa65, &secret, message).unwrap();
     let encoded = URL_SAFE_NO_PAD.encode(signature);
     let signature = SignatureBytes::parse(Algorithm::MlDsa65, &encoded).unwrap();
     let filtering = DisabledAlgorithmBackend {
         inner: backend,
         disabled: Algorithm::MlDsa65,
     };
-    let err = evaluate_message_signatures(
-        &policy,
-        message,
-        &[(public, signature)],
-        &filtering,
-        500,
-    )
-    .unwrap_err();
+    let err =
+        evaluate_message_signatures(&policy, message, &[(public, signature)], &filtering, 500)
+            .unwrap_err();
     assert_eq!(err.code(), keygraft::ErrorCode::UnsupportedAlgorithm);
 }
