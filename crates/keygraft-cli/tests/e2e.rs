@@ -30,7 +30,10 @@ fn run_ok(dir: &Path, args: &[&str]) -> String {
 #[test]
 fn init_bind_rotate_revoke_verify_lifecycle() {
     let dir = tempdir("lifecycle");
-    run_ok(&dir, &["init", "--keys", "keys.json"]);
+    run_ok(
+        &dir,
+        &["init", "--keys", "keys.json", "--next-keys", "next1.json"],
+    );
     let keys_mode = fs::metadata(dir.join("keys.json")).unwrap().permissions();
     #[cfg(unix)]
     {
@@ -38,10 +41,36 @@ fn init_bind_rotate_revoke_verify_lifecycle() {
         assert_eq!(keys_mode.mode() & 0o777, 0o600);
     }
 
-    run_ok(&dir, &["bind", "--keys", "keys.json", "--log", "log.json"]);
+    let keys: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("keys.json")).unwrap()).unwrap();
+    assert!(keys.get("next").is_none());
+    assert!(dir.join("next1.json").exists());
+
     run_ok(
         &dir,
-        &["rotate", "--keys", "keys.json", "--log", "log.json"],
+        &[
+            "bind",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--log",
+            "log.json",
+        ],
+    );
+    run_ok(
+        &dir,
+        &[
+            "rotate",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--replacement-next-keys",
+            "next2.json",
+            "--log",
+            "log.json",
+        ],
     );
     let stdout = run_ok(&dir, &["verify", "log.json", "--json"]);
     let output: serde_json::Value = serde_json::from_str(&stdout).unwrap();
@@ -79,8 +108,22 @@ fn verify_failure_exits_one_with_stable_error_code() {
 #[test]
 fn object_array_logs_cannot_hide_duplicate_json_keys() {
     let dir = tempdir("duplicate-log-encoding");
-    run_ok(&dir, &["init", "--keys", "keys.json"]);
-    run_ok(&dir, &["bind", "--keys", "keys.json", "--log", "log.json"]);
+    run_ok(
+        &dir,
+        &["init", "--keys", "keys.json", "--next-keys", "next1.json"],
+    );
+    run_ok(
+        &dir,
+        &[
+            "bind",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--log",
+            "log.json",
+        ],
+    );
     let log = fs::read_to_string(dir.join("log.json")).unwrap();
     let encoded = serde_json::from_str::<Vec<String>>(&log).unwrap();
     let envelope: serde_json::Value = serde_json::from_str(&encoded[0]).unwrap();
@@ -102,18 +145,42 @@ fn object_array_logs_cannot_hide_duplicate_json_keys() {
 #[test]
 fn rotate_with_mismatched_next_keys_fails_without_rewriting_log() {
     let dir = tempdir("rotate-mismatch");
-    run_ok(&dir, &["init", "--keys", "keys.json"]);
-    run_ok(&dir, &["bind", "--keys", "keys.json", "--log", "log.json"]);
+    run_ok(
+        &dir,
+        &["init", "--keys", "keys.json", "--next-keys", "next1.json"],
+    );
+    run_ok(
+        &dir,
+        &[
+            "bind",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--log",
+            "log.json",
+        ],
+    );
     let original_log = fs::read(dir.join("log.json")).unwrap();
-    let original_keys = fs::read(dir.join("keys.json")).unwrap();
+    let original_next = fs::read(dir.join("next1.json")).unwrap();
 
-    let mut keys: serde_json::Value = serde_json::from_slice(&original_keys).unwrap();
-    keys["next"]["ed25519"] = serde_json::Value::String("A".repeat(43));
-    fs::write(dir.join("keys.json"), serde_json::to_vec(&keys).unwrap()).unwrap();
+    let mut next: serde_json::Value = serde_json::from_slice(&original_next).unwrap();
+    next["next"]["ed25519"] = serde_json::Value::String("A".repeat(43));
+    fs::write(dir.join("next1.json"), serde_json::to_vec(&next).unwrap()).unwrap();
 
     let output = bin()
         .current_dir(&dir)
-        .args(["rotate", "--keys", "keys.json", "--log", "log.json"])
+        .args([
+            "rotate",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--replacement-next-keys",
+            "next2.json",
+            "--log",
+            "log.json",
+        ])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -124,8 +191,22 @@ fn rotate_with_mismatched_next_keys_fails_without_rewriting_log() {
 #[test]
 fn revoke_with_mismatched_current_keys_fails_without_rewriting_log() {
     let dir = tempdir("revoke-mismatch");
-    run_ok(&dir, &["init", "--keys", "keys.json"]);
-    run_ok(&dir, &["bind", "--keys", "keys.json", "--log", "log.json"]);
+    run_ok(
+        &dir,
+        &["init", "--keys", "keys.json", "--next-keys", "next1.json"],
+    );
+    run_ok(
+        &dir,
+        &[
+            "bind",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--log",
+            "log.json",
+        ],
+    );
     let original_log = fs::read(dir.join("log.json")).unwrap();
 
     let mut keys: serde_json::Value =
@@ -140,6 +221,49 @@ fn revoke_with_mismatched_current_keys_fails_without_rewriting_log() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(fs::read(dir.join("log.json")).unwrap(), original_log);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn rotate_resumes_when_log_advanced_before_key_store_update() {
+    let dir = tempdir("rotate-resume");
+    run_ok(
+        &dir,
+        &["init", "--keys", "keys.json", "--next-keys", "next1.json"],
+    );
+    run_ok(
+        &dir,
+        &[
+            "bind",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--log",
+            "log.json",
+        ],
+    );
+    let original_keys = fs::read(dir.join("keys.json")).unwrap();
+    let args = [
+        "rotate",
+        "--keys",
+        "keys.json",
+        "--next-keys",
+        "next1.json",
+        "--replacement-next-keys",
+        "next2.json",
+        "--log",
+        "log.json",
+    ];
+    run_ok(&dir, &args);
+    let rotated_log = fs::read(dir.join("log.json")).unwrap();
+    let updated_keys = fs::read(dir.join("keys.json")).unwrap();
+
+    fs::write(dir.join("keys.json"), original_keys).unwrap();
+    run_ok(&dir, &args);
+
+    assert_eq!(fs::read(dir.join("log.json")).unwrap(), rotated_log);
+    assert_eq!(fs::read(dir.join("keys.json")).unwrap(), updated_keys);
     fs::remove_dir_all(dir).unwrap();
 }
 

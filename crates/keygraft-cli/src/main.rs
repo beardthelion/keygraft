@@ -36,16 +36,24 @@ enum Commands {
     Init {
         #[arg(long)]
         keys: PathBuf,
+        #[arg(long)]
+        next_keys: PathBuf,
     },
     Bind {
         #[arg(long)]
         keys: PathBuf,
+        #[arg(long)]
+        next_keys: PathBuf,
         #[arg(long)]
         log: PathBuf,
     },
     Rotate {
         #[arg(long)]
         keys: PathBuf,
+        #[arg(long)]
+        next_keys: PathBuf,
+        #[arg(long)]
+        replacement_next_keys: PathBuf,
         #[arg(long)]
         log: PathBuf,
     },
@@ -120,14 +128,22 @@ impl CliFailure {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct KeyStore {
     v: u8,
     did: String,
     current: SeedPair,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NextKeyStore {
+    v: u8,
+    did: String,
     next: SeedPair,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct SeedPair {
     ed25519: String,
     #[serde(rename = "ml-dsa-65")]
@@ -189,9 +205,18 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<String, CliFailure> {
     match cli.command {
-        Commands::Init { keys } => init(&keys),
-        Commands::Bind { keys, log } => bind(&keys, &log),
-        Commands::Rotate { keys, log } => rotate(&keys, &log),
+        Commands::Init { keys, next_keys } => init(&keys, &next_keys),
+        Commands::Bind {
+            keys,
+            next_keys,
+            log,
+        } => bind(&keys, &next_keys, &log),
+        Commands::Rotate {
+            keys,
+            next_keys,
+            replacement_next_keys,
+            log,
+        } => rotate(&keys, &next_keys, &replacement_next_keys, &log),
         Commands::Revoke { keys, log } => revoke(&keys, &log),
         Commands::Verify {
             log,
@@ -290,11 +315,17 @@ fn backend() -> AwsLcBackend {
     AwsLcBackend
 }
 
-fn init(path: &Path) -> Result<String, CliFailure> {
-    if path.exists() {
+fn init(keys_path: &Path, next_keys_path: &Path) -> Result<String, CliFailure> {
+    if keys_path.exists() {
         return Err(CliFailure::Usage(format!(
             "key file {} already exists",
-            path.display()
+            keys_path.display()
+        )));
+    }
+    if next_keys_path.exists() {
+        return Err(CliFailure::Usage(format!(
+            "next-key file {} already exists",
+            next_keys_path.display()
         )));
     }
     let backend = backend();
@@ -306,13 +337,18 @@ fn init(path: &Path) -> Result<String, CliFailure> {
         v: 0,
         did: did.as_str().to_owned(),
         current,
+    };
+    let next_store = NextKeyStore {
+        v: 0,
+        did: did.as_str().to_owned(),
         next,
     };
-    write_private_keys(path, &store)?;
+    write_private_keys(keys_path, &store)?;
+    write_private_keys(next_keys_path, &next_store)?;
     Ok(format!("initialized {}", did.as_str()))
 }
 
-fn bind(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
+fn bind(keys_path: &Path, next_keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
     if log_path.exists() && fs::metadata(log_path).map_err(io_usage)?.len() != 0 {
         return Err(CliFailure::Usage(format!(
             "log file {} is not empty",
@@ -320,8 +356,10 @@ fn bind(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
         )));
     }
     let store = read_keys(keys_path)?;
+    let next_store = read_next_keys(next_keys_path)?;
+    require_same_did(&store, &next_store, next_keys_path)?;
     let current = material_pair(&store.current)?;
-    let next = public_pair_strings(&store.next)?;
+    let next = public_pair_strings(&next_store.next)?;
     let keys = pair_strings(&current);
     let next_commitment = commitment_for_keys(&next).encoded().to_owned();
     let body = build_record_body(
@@ -338,8 +376,15 @@ fn bind(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
     Ok(format!("wrote binding log to {}", log_path.display()))
 }
 
-fn rotate(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
+fn rotate(
+    keys_path: &Path,
+    next_keys_path: &Path,
+    replacement_next_keys_path: &Path,
+    log_path: &Path,
+) -> Result<String, CliFailure> {
     let mut store = read_keys(keys_path)?;
+    let next_store = read_next_keys(next_keys_path)?;
+    require_same_did(&store, &next_store, next_keys_path)?;
     let existing = read_log(log_path)?;
     verify_existing(&existing)?;
     let last_bytes = existing
@@ -347,18 +392,47 @@ fn rotate(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
         .ok_or_else(|| CliFailure::Usage("cannot rotate an empty log".into()))?;
     let last = Envelope::parse(last_bytes).map_err(CliFailure::keygraft)?;
 
-    let rotation_keys = material_pair(&store.next)?;
-    let fresh_next = generate_pair(&backend())?;
-    let fresh_next_keys = public_pair_strings(&fresh_next)?;
+    let rotation_keys = material_pair(&next_store.next)?;
+    let rotation_key_strings = pair_strings(&rotation_keys);
+
+    if last.body.record_type == SignatureType::Rotation
+        && last.body.keys == rotation_key_strings
+        && store.current != next_store.next
+    {
+        let replacement = read_next_keys(replacement_next_keys_path)?;
+        require_same_did(&store, &replacement, replacement_next_keys_path)?;
+        validate_replacement_commitment(&last, &replacement, replacement_next_keys_path)?;
+        store.current = next_store.next.clone();
+        write_keys_update(keys_path, &store)?;
+        return Ok(format!(
+            "completed interrupted rotation in {}",
+            log_path.display()
+        ));
+    }
+
+    let replacement = if replacement_next_keys_path.exists() {
+        let replacement = read_next_keys(replacement_next_keys_path)?;
+        require_same_did(&store, &replacement, replacement_next_keys_path)?;
+        replacement
+    } else {
+        let replacement = NextKeyStore {
+            v: 0,
+            did: store.did.clone(),
+            next: generate_pair(&backend())?,
+        };
+        write_private_keys(replacement_next_keys_path, &replacement)?;
+        replacement
+    };
+
+    let fresh_next_keys = public_pair_strings(&replacement.next)?;
     let next_commitment = commitment_for_keys(&fresh_next_keys).encoded().to_owned();
-    let keys = pair_strings(&rotation_keys);
     let body = build_record_body(
         SignatureType::Rotation,
         &store.did,
         last.body.seq + 1,
         Some(last.record_id().as_str()),
         unix_now(),
-        &keys,
+        &rotation_key_strings,
         Some(&next_commitment),
     );
     let envelope = sign_envelope(SignatureType::Rotation, &body, &rotation_keys)?;
@@ -366,10 +440,39 @@ fn rotate(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
     log.push(envelope);
     verify_existing(&log)?;
     write_log(log_path, &log)?;
-    store.current = store.next.clone();
-    store.next = fresh_next;
+    store.current = next_store.next.clone();
     write_keys_update(keys_path, &store)?;
     Ok(format!("appended rotation to {}", log_path.display()))
+}
+
+fn require_same_did(
+    store: &KeyStore,
+    next_store: &NextKeyStore,
+    next_path: &Path,
+) -> Result<(), CliFailure> {
+    if store.did == next_store.did {
+        return Ok(());
+    }
+    Err(CliFailure::Usage(format!(
+        "next-key file {} is for a different DID",
+        next_path.display()
+    )))
+}
+
+fn validate_replacement_commitment(
+    last: &Envelope,
+    replacement: &NextKeyStore,
+    replacement_path: &Path,
+) -> Result<(), CliFailure> {
+    let replacement_keys = public_pair_strings(&replacement.next)?;
+    let actual = commitment_for_keys(&replacement_keys).encoded().to_owned();
+    if last.body.next.as_deref() == Some(actual.as_str()) {
+        return Ok(());
+    }
+    Err(CliFailure::Usage(format!(
+        "replacement next-key file {} does not match the rotated log commitment",
+        replacement_path.display()
+    )))
 }
 
 fn revoke(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
@@ -588,8 +691,17 @@ fn read_keys(path: &Path) -> Result<KeyStore, CliFailure> {
         .map_err(|err| CliFailure::Usage(format!("invalid key file {}: {err}", path.display())))
 }
 
-fn write_private_keys(path: &Path, store: &KeyStore) -> Result<(), CliFailure> {
+fn read_next_keys(path: &Path) -> Result<NextKeyStore, CliFailure> {
+    let bytes = fs::read(path).map_err(io_usage)?;
+    serde_json::from_slice(&bytes).map_err(|err| {
+        CliFailure::Usage(format!("invalid next-key file {}: {err}", path.display()))
+    })
+}
+
+fn write_private_keys<T: Serialize>(path: &Path, value: &T) -> Result<(), CliFailure> {
     use std::io::Write;
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|err| CliFailure::Usage(format!("could not serialize key file: {err}")))?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -598,15 +710,55 @@ fn write_private_keys(path: &Path, store: &KeyStore) -> Result<(), CliFailure> {
         options.mode(0o600);
     }
     let mut file = options.open(path).map_err(io_usage)?;
-    let bytes = serde_json::to_vec_pretty(store)
-        .map_err(|err| CliFailure::Usage(format!("could not serialize key file: {err}")))?;
-    file.write_all(&bytes).map_err(io_usage)
+    file.write_all(&bytes).map_err(io_usage)?;
+    file.sync_all().map_err(io_usage)
 }
 
 fn write_keys_update(path: &Path, store: &KeyStore) -> Result<(), CliFailure> {
     let bytes = serde_json::to_vec_pretty(store)
         .map_err(|err| CliFailure::Usage(format!("could not serialize key file: {err}")))?;
-    fs::write(path, bytes).map_err(io_usage)
+    atomic_write(path, &bytes, true)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8], private: bool) -> Result<(), CliFailure> {
+    use std::io::Write;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| CliFailure::Usage(format!("path {} has no file name", path.display())))?
+        .to_string_lossy();
+    let temp_name = format!("{file_name}.tmp-{}", std::process::id());
+    let temp_path = path.with_file_name(temp_name);
+    let write_result = (|| -> Result<(), CliFailure> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(if private { 0o600 } else { 0o644 });
+        }
+        let mut file = options.open(&temp_path).map_err(io_usage)?;
+        file.write_all(bytes).map_err(io_usage)?;
+        file.sync_all().map_err(io_usage)?;
+        drop(file);
+        fs::rename(&temp_path, path).map_err(io_usage)?;
+        sync_parent(path);
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    write_result
+}
+
+fn sync_parent(path: &Path) {
+    #[cfg(unix)]
+    {
+        if let Some(parent) = path.parent() {
+            if let Ok(directory) = fs::File::open(parent) {
+                let _ = directory.sync_all();
+            }
+        }
+    }
 }
 
 fn read_log(path: &Path) -> Result<Vec<Vec<u8>>, CliFailure> {
@@ -654,11 +806,11 @@ fn write_log(path: &Path, envelopes: &[Vec<u8>]) -> Result<(), CliFailure> {
                 .map_err(|_| CliFailure::Usage("internal envelope is not UTF-8".into()))?,
         ));
     }
-    fs::write(
+    atomic_write(
         path,
-        serde_json::to_vec_pretty(&values).expect("JSON values serialize"),
+        &serde_json::to_vec_pretty(&values).expect("JSON values serialize"),
+        false,
     )
-    .map_err(io_usage)
 }
 
 fn load_state(path: &Path) -> Result<InMemoryState, CliFailure> {
