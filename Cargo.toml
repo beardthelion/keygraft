@@ -11,7 +11,7 @@ resolver = "2"
 edition = "2021"
 rust-version = "1.87"
 license = "Apache-2.0 OR MIT"
-repository = "https://github.com/beardthelion/keybind"
+repository = "https://github.com/beardthelion/keygraft"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,6 +1,6 @@
-# keybind
+# keygraft
 
-keybind is a key-rotation and post-quantum binding layer for did:key style identities, with a small policy evaluator (pqpolicy) that counts quantum-resistant signers separately from classical ones. An Ed25519 did:key signs a record that binds it to an ML-DSA-65 key and commits to a hash of the next key set. If that record is anchored somewhere before Ed25519 breaks, the identity can keep working afterward. If it is not, nothing in this project can save it, and the docs say so.
+keygraft is a key-rotation and post-quantum binding layer for did:key style identities, with a small policy evaluator (pqpolicy) that counts quantum-resistant signers separately from classical ones. An Ed25519 did:key signs a record that binds it to an ML-DSA-65 key and commits to a hash of the next key set. If that record is anchored somewhere before Ed25519 breaks, the identity can keep working afterward. If it is not, nothing in this project can save it, and the docs say so.
 
 Status: draft, pre-alpha. There is no code yet. The spec is v0 and several decisions are marked OPEN.
 

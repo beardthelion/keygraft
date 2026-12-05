@@ -1,4 +1,4 @@
-# keybind: idea
+# keygraft: idea
 
 Date: 2026-12-04. Status: draft.
 
@@ -8,7 +8,7 @@ A did:key identifier is the public key, encoded. There is nothing else in it. Fo
 
 The fix has to exist before the break. The owner has to publish, while Ed25519 is still sound, a signed statement that ties the Ed25519 identity to a post-quantum key and commits to what comes next. After the break, a verifier that saw that statement can keep trusting the identity through the PQ key. A verifier that never saw it has no way to tell the real owner from an attacker who now holds the Ed25519 key.
 
-keybind is a small spec, a Rust crate and a checker for that statement and for the rotation records that follow it. pqpolicy, a threshold evaluator that knows which signers are quantum-resistant, ships in the same crate.
+keygraft is a small spec, a Rust crate and a checker for that statement and for the rotation records that follow it. pqpolicy, a threshold evaluator that knows which signers are quantum-resistant, ships in the same crate.
 
 ## Who needs it
 
@@ -25,7 +25,7 @@ The first real user is Twigpine node, where the maintainers already treat did:ke
 
 ## Prior art and why it does not close the gap
 
-KERI (Key Event Receipt Infrastructure, Samuel Smith, https://arxiv.org/abs/1907.02143) has pre-rotation: each key event commits to a digest of the next key, so a break of the current key does not let an attacker rotate. This is the model keybind borrows. KERI as a stack brings its own encoding (CESR), witness and watcher roles, and its own identifier scheme. Adopting it means adopting an ecosystem. keybind keeps the one idea and leaves the rest.
+KERI (Key Event Receipt Infrastructure, Samuel Smith, https://arxiv.org/abs/1907.02143) has pre-rotation: each key event commits to a digest of the next key, so a break of the current key does not let an attacker rotate. This is the model keygraft borrows. KERI as a stack brings its own encoding (CESR), witness and watcher roles, and its own identifier scheme. Adopting it means adopting an ecosystem. keygraft keeps the one idea and leaves the rest.
 
 did:webvh (https://identity.foundation/didwebvh/) has a verifiable log with pre-rotation and is discussing PQC in #280, but it is a DID method bound to web hosting. It does not help an existing did:key.
 
@@ -33,7 +33,7 @@ did:plc (https://web.plc.directory/spec/v0.1/did-plc) has signed operation logs 
 
 gittuf (https://github.com/gittuf/gittuf) has key metadata and thresholds for Git repositories and has an open request for ML-DSA. It has no algorithm-aware threshold yet; #1516 describes the gap and suggests formalising it as a gittuf proposal (GAP) later.
 
-OpenSSH 10.6, released 2026-10-06, added a hybrid `ssh-mldsa44-ed25519` signature algorithm: https://www.openssh.org/txt/release-10.6. Git can sign commits with SSH keys, so signing commits with a hybrid key is possible today. That solves signing a new artifact. It does not give an existing identity a way to move to the new key, and it does not say what a verifier should do with a mixed set of signers. keybind treats an OpenSSH hybrid key as one more signer type, not as a competitor.
+OpenSSH 10.6, released 2026-10-06, added a hybrid `ssh-mldsa44-ed25519` signature algorithm: https://www.openssh.org/txt/release-10.6. Git can sign commits with SSH keys, so signing commits with a hybrid key is possible today. That solves signing a new artifact. It does not give an existing identity a way to move to the new key, and it does not say what a verifier should do with a mixed set of signers. keygraft treats an OpenSSH hybrid key as one more signer type, not as a competitor.
 
 I searched GitHub and the web for a shipped neutral project that binds a did:key to an ML-DSA key with pre-rotation and found none. The search tools were weak, so read that as "not found".
 
