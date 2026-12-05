@@ -40,6 +40,22 @@ pub struct GeneratedKeypair {
     pub secret_key: Vec<u8>,
 }
 
+pub(crate) fn ensure_supported(
+    backend: &dyn CryptoBackend,
+    key: &PublicKey,
+) -> Result<(), Error> {
+    if backend.supports(key.algorithm()) {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorCode::UnsupportedAlgorithm,
+        format!(
+            "{} is registered but not implemented by this verifier",
+            key.algorithm().tag()
+        ),
+    ))
+}
+
 pub trait CryptoBackend: Send + Sync {
     fn supports(&self, _algorithm: Algorithm) -> bool {
         true

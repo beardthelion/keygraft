@@ -31,3 +31,83 @@ fn registry_signatures_feed_pqpolicy_after_cryptographic_verification() {
     assert_eq!(result.counted, 2);
     assert_eq!(result.counted_qr, 1);
 }
+
+
+struct DisabledAlgorithmBackend {
+    inner: AwsLcBackend,
+    disabled: Algorithm,
+}
+
+impl CryptoBackend for DisabledAlgorithmBackend {
+    fn supports(&self, algorithm: Algorithm) -> bool {
+        algorithm != self.disabled
+    }
+
+    fn generate_keypair(
+        &self,
+        algorithm: Algorithm,
+    ) -> Result<keygraft::crypto::GeneratedKeypair, keygraft::Error> {
+        self.inner.generate_keypair(algorithm)
+    }
+
+    fn public_from_secret(
+        &self,
+        algorithm: Algorithm,
+        secret_key: &[u8],
+    ) -> Result<Vec<u8>, keygraft::Error> {
+        self.inner.public_from_secret(algorithm, secret_key)
+    }
+
+    fn sign(
+        &self,
+        algorithm: Algorithm,
+        secret_key: &[u8],
+        message: &[u8],
+    ) -> Result<Vec<u8>, keygraft::Error> {
+        self.inner.sign(algorithm, secret_key, message)
+    }
+
+    fn verify(
+        &self,
+        public_key: &PublicKey,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<bool, keygraft::Error> {
+        self.inner.verify(public_key, message, signature)
+    }
+}
+
+#[test]
+fn disabled_policy_signature_algorithm_is_unsupported() {
+    let backend = AwsLcBackend;
+    let policy = Policy {
+        k: 1,
+        min_q: 1,
+        allow: vec!["ml-dsa-65".into()],
+        classical_cutoff: None,
+    };
+    let message = b"artifact bytes";
+    let secret = vec![42; 32];
+    let public_bytes = backend
+        .public_from_secret(Algorithm::MlDsa65, &secret)
+        .unwrap();
+    let public = PublicKey::from_bytes(Algorithm::MlDsa65, public_bytes).unwrap();
+    let signature = backend
+        .sign(Algorithm::MlDsa65, &secret, message)
+        .unwrap();
+    let encoded = URL_SAFE_NO_PAD.encode(signature);
+    let signature = SignatureBytes::parse(Algorithm::MlDsa65, &encoded).unwrap();
+    let filtering = DisabledAlgorithmBackend {
+        inner: backend,
+        disabled: Algorithm::MlDsa65,
+    };
+    let err = evaluate_message_signatures(
+        &policy,
+        message,
+        &[(public, signature)],
+        &filtering,
+        500,
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), keygraft::ErrorCode::UnsupportedAlgorithm);
+}

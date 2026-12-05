@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::crypto::{signing_bytes, CryptoBackend, SignatureType};
+use crate::crypto::{ensure_supported, signing_bytes, CryptoBackend, SignatureType};
 use crate::keys::{Commitment, PublicKey, RootDid, SignatureBytes};
 use crate::record::{Envelope, WitnessReceipt};
 use crate::state::VerifierState;
@@ -379,6 +379,7 @@ fn evaluate_receipts(
             }
         }
         let witness_key = PublicKey::parse(&receipt.witness)?;
+        ensure_supported(backend, &witness_key)?;
         let signature = SignatureBytes::parse(witness_key.algorithm(), &receipt.sig.sig)?;
         let message = signing_bytes(SignatureType::Receipt, &receipt.canonical_body);
         if !backend.verify(&witness_key, &message, signature.bytes())? {

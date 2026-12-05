@@ -498,6 +498,78 @@ fn oversize_envelope_is_rejected_before_parsing() {
     assert_eq!(err.code(), ErrorCode::BadEncoding);
 }
 
+
+struct DisabledAlgorithmBackend {
+    inner: AwsLcBackend,
+    disabled: Algorithm,
+}
+
+impl CryptoBackend for DisabledAlgorithmBackend {
+    fn supports(&self, algorithm: Algorithm) -> bool {
+        algorithm != self.disabled
+    }
+
+    fn generate_keypair(
+        &self,
+        algorithm: Algorithm,
+    ) -> Result<keygraft::crypto::GeneratedKeypair, keygraft::Error> {
+        self.inner.generate_keypair(algorithm)
+    }
+
+    fn public_from_secret(
+        &self,
+        algorithm: Algorithm,
+        secret_key: &[u8],
+    ) -> Result<Vec<u8>, keygraft::Error> {
+        self.inner.public_from_secret(algorithm, secret_key)
+    }
+
+    fn sign(
+        &self,
+        algorithm: Algorithm,
+        secret_key: &[u8],
+        message: &[u8],
+    ) -> Result<Vec<u8>, keygraft::Error> {
+        self.inner.sign(algorithm, secret_key, message)
+    }
+
+    fn verify(
+        &self,
+        public_key: &PublicKey,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<bool, keygraft::Error> {
+        self.inner.verify(public_key, message, signature)
+    }
+}
+
+#[test]
+fn disabled_witness_algorithm_fails_unsupported_before_verification() {
+    let keys = TestKeySet {
+        ed: test_key(Algorithm::Ed25519, 70),
+        pq: test_key(Algorithm::MlDsa44, 71),
+    };
+    let next = keyset(72);
+    let did = did_for_ed(&keys.ed);
+    let (body, binding_env) = binding(&keys, &next.strings(), 10);
+    let binding_id = id_for_body(&body);
+    let witness = test_key(Algorithm::MlDsa65, 73);
+    let receipt = receipt_envelope(&witness, &did, 0, &binding_id, 100);
+    let config = VerifierConfig {
+        classical_cutoff: Some(200),
+        trusted_witnesses: vec![witness.public.multibase().to_owned()],
+        anchor_threshold: 1,
+    };
+    let backend = DisabledAlgorithmBackend {
+        inner: backend(),
+        disabled: Algorithm::MlDsa65,
+    };
+    let refs = [binding_env.as_slice()];
+    let receipt_refs = [receipt.as_slice()];
+    let err = verify_log(&refs, &receipt_refs, None, 150, &config, &backend).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::UnsupportedAlgorithm);
+}
+
 struct CountingBackend {
     inner: AwsLcBackend,
     verifies: std::sync::atomic::AtomicUsize,

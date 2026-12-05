@@ -228,6 +228,21 @@ struct FilteringBackend {
     disabled: Vec<Algorithm>,
 }
 
+impl FilteringBackend {
+    fn ensure_enabled(&self, algorithm: Algorithm) -> Result<(), Error> {
+        if self.supports(algorithm) {
+            return Ok(());
+        }
+        Err(Error::new(
+            ErrorCode::UnsupportedAlgorithm,
+            format!(
+                "{} is registered but not implemented by this verifier",
+                algorithm.tag()
+            ),
+        ))
+    }
+}
+
 impl CryptoBackend for FilteringBackend {
     fn supports(&self, algorithm: Algorithm) -> bool {
         !self.disabled.contains(&algorithm)
@@ -237,6 +252,7 @@ impl CryptoBackend for FilteringBackend {
         &self,
         algorithm: Algorithm,
     ) -> Result<keygraft::crypto::GeneratedKeypair, Error> {
+        self.ensure_enabled(algorithm)?;
         self.inner.generate_keypair(algorithm)
     }
 
@@ -245,6 +261,7 @@ impl CryptoBackend for FilteringBackend {
         algorithm: Algorithm,
         secret_key: &[u8],
     ) -> Result<Vec<u8>, Error> {
+        self.ensure_enabled(algorithm)?;
         self.inner.public_from_secret(algorithm, secret_key)
     }
 
@@ -254,6 +271,7 @@ impl CryptoBackend for FilteringBackend {
         secret_key: &[u8],
         message: &[u8],
     ) -> Result<Vec<u8>, Error> {
+        self.ensure_enabled(algorithm)?;
         self.inner.sign(algorithm, secret_key, message)
     }
 
@@ -263,6 +281,7 @@ impl CryptoBackend for FilteringBackend {
         message: &[u8],
         signature: &[u8],
     ) -> Result<bool, Error> {
+        self.ensure_enabled(public_key.algorithm())?;
         self.inner.verify(public_key, message, signature)
     }
 }

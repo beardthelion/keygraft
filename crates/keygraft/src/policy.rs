@@ -1,6 +1,6 @@
 use pqpolicy::{EvalResult, Policy, PolicyError, VerifiedSigner};
 
-use crate::crypto::CryptoBackend;
+use crate::crypto::{ensure_supported, CryptoBackend};
 use crate::keys::{PublicKey, SignatureBytes};
 use crate::{Error, ErrorCode};
 
@@ -27,6 +27,7 @@ pub fn evaluate_message_signatures(
 ) -> Result<EvalResult, Error> {
     let mut signers = Vec::with_capacity(signatures.len());
     for (key, signature) in signatures {
+        ensure_supported(backend, key)?;
         if !backend.verify(key, message, signature.bytes())? {
             return Err(Error::new(
                 ErrorCode::BadSignature,
