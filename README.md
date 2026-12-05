@@ -83,8 +83,6 @@ A `did:key` *is* the public key. Swapping signature algorithms for new artifacts
 
 - [docs/IDEA.md](docs/IDEA.md): the problem, who needs it, prior art.
 - [docs/SPEC.md](docs/SPEC.md): draft v0 spec with clause IDs (`KG-1`–`KG-36`).
-- [docs/PLAN.md](docs/PLAN.md): MVP plan and later milestones.
-- [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md): workspace architecture and implementation units.
 
 ## License
 
