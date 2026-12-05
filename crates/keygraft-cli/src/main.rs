@@ -345,6 +345,7 @@ fn rotate(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
     let envelope = sign_envelope(SignatureType::Rotation, &body, &rotation_keys)?;
     let mut log = existing;
     log.push(envelope);
+    verify_existing(&log)?;
     write_log(log_path, &log)?;
     store.current = store.next.clone();
     store.next = fresh_next;
@@ -374,6 +375,7 @@ fn revoke(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
     let envelope = sign_envelope(SignatureType::Revocation, &body, &current)?;
     let mut log = existing;
     log.push(envelope);
+    verify_existing(&log)?;
     write_log(log_path, &log)?;
     Ok(format!("appended revocation to {}", log_path.display()))
 }

@@ -396,6 +396,32 @@ fn forked_valid_binding_is_detected_from_state() {
 }
 
 #[test]
+fn first_seen_state_is_not_anchor_evidence() {
+    let k0 = keyset(60);
+    let k1 = keyset(61);
+    let (_body, binding_env) = binding(&k0, &k1.strings(), 10);
+    let mut state = InMemoryState::new();
+    let refs = [binding_env.as_slice()];
+    verify_log(
+        &refs,
+        &[],
+        Some(&mut state),
+        100,
+        &VerifierConfig::default(),
+        &backend(),
+    )
+    .unwrap();
+
+    let config = VerifierConfig {
+        classical_cutoff: Some(200),
+        trusted_witnesses: Vec::new(),
+        anchor_threshold: 1,
+    };
+    let err = verify_log(&refs, &[], Some(&mut state), 300, &config, &backend()).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotAnchored);
+}
+
+#[test]
 fn witness_receipt_anchors_stateless_log_before_cutoff() {
     let k0 = keyset(30);
     let k1 = keyset(31);
@@ -470,4 +496,74 @@ fn oversize_envelope_is_rejected_before_parsing() {
     text.push(close);
     let err = verify_bytes(&[text.into_bytes()], &[], &VerifierConfig::default()).unwrap_err();
     assert_eq!(err.code(), ErrorCode::BadEncoding);
+}
+
+struct CountingBackend {
+    inner: AwsLcBackend,
+    verifies: std::sync::atomic::AtomicUsize,
+}
+
+impl CryptoBackend for CountingBackend {
+    fn generate_keypair(
+        &self,
+        algorithm: Algorithm,
+    ) -> Result<keygraft::crypto::GeneratedKeypair, keygraft::Error> {
+        self.inner.generate_keypair(algorithm)
+    }
+
+    fn public_from_secret(
+        &self,
+        algorithm: Algorithm,
+        secret_key: &[u8],
+    ) -> Result<Vec<u8>, keygraft::Error> {
+        self.inner.public_from_secret(algorithm, secret_key)
+    }
+
+    fn sign(
+        &self,
+        algorithm: Algorithm,
+        secret_key: &[u8],
+        message: &[u8],
+    ) -> Result<Vec<u8>, keygraft::Error> {
+        self.inner.sign(algorithm, secret_key, message)
+    }
+
+    fn verify(
+        &self,
+        public_key: &PublicKey,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<bool, keygraft::Error> {
+        self.verifies
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.verify(public_key, message, signature)
+    }
+}
+
+#[test]
+fn all_signature_lengths_are_checked_before_verification() {
+    let k0 = keyset(62);
+    let k1 = keyset(63);
+    let (_body, envelope) = binding(&k0, &k1.strings(), 10);
+    let text = String::from_utf8(envelope).unwrap();
+    let key_pos = text
+        .find(&format!("\"key\":\"{}\"", k0.pq.public.multibase()))
+        .unwrap();
+    let sig_marker = "\"sig\":\"";
+    let sig_start = text[key_pos..].find(sig_marker).unwrap() + key_pos + sig_marker.len();
+    let mut truncated = text.into_bytes();
+    truncated.remove(sig_start);
+
+    let backend = CountingBackend {
+        inner: backend(),
+        verifies: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let refs = [truncated.as_slice()];
+    let err = verify_log(&refs, &[], None, 100, &VerifierConfig::default(), &backend).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::BadLength);
+    assert_eq!(
+        backend.verifies.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "verification ran before every signature length was checked"
+    );
 }

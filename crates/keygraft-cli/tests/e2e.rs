@@ -100,6 +100,50 @@ fn object_array_logs_cannot_hide_duplicate_json_keys() {
 }
 
 #[test]
+fn rotate_with_mismatched_next_keys_fails_without_rewriting_log() {
+    let dir = tempdir("rotate-mismatch");
+    run_ok(&dir, &["init", "--keys", "keys.json"]);
+    run_ok(&dir, &["bind", "--keys", "keys.json", "--log", "log.json"]);
+    let original_log = fs::read(dir.join("log.json")).unwrap();
+    let original_keys = fs::read(dir.join("keys.json")).unwrap();
+
+    let mut keys: serde_json::Value = serde_json::from_slice(&original_keys).unwrap();
+    keys["next"]["ed25519"] = serde_json::Value::String("A".repeat(43));
+    fs::write(dir.join("keys.json"), serde_json::to_vec(&keys).unwrap()).unwrap();
+
+    let output = bin()
+        .current_dir(&dir)
+        .args(["rotate", "--keys", "keys.json", "--log", "log.json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(fs::read(dir.join("log.json")).unwrap(), original_log);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn revoke_with_mismatched_current_keys_fails_without_rewriting_log() {
+    let dir = tempdir("revoke-mismatch");
+    run_ok(&dir, &["init", "--keys", "keys.json"]);
+    run_ok(&dir, &["bind", "--keys", "keys.json", "--log", "log.json"]);
+    let original_log = fs::read(dir.join("log.json")).unwrap();
+
+    let mut keys: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("keys.json")).unwrap()).unwrap();
+    keys["current"]["ed25519"] = serde_json::Value::String("A".repeat(43));
+    fs::write(dir.join("keys.json"), serde_json::to_vec(&keys).unwrap()).unwrap();
+
+    let output = bin()
+        .current_dir(&dir)
+        .args(["revoke", "--keys", "keys.json", "--log", "log.json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(fs::read(dir.join("log.json")).unwrap(), original_log);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn policy_eval_reports_success_and_failure() {
     let dir = tempdir("policy");
     fs::write(

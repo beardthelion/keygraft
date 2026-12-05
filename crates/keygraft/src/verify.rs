@@ -75,7 +75,6 @@ pub fn verify_log(
     let root_did = RootDid::parse(&records[0].envelope.body.did)?;
     let mut revoked = false;
     let mut forked = false;
-    let mut prior_state_anchor = false;
 
     for (index, record) in records.iter().enumerate() {
         let body = &record.envelope.body;
@@ -148,11 +147,7 @@ pub fn verify_log(
                 None => {
                     state.remember(&body.did, body.seq, record_id);
                 }
-                Some(existing) if existing == record_id => {
-                    if index == 0 {
-                        prior_state_anchor = true;
-                    }
-                }
+                Some(existing) if existing == record_id => {}
                 Some(_) => {
                     state.mark_forked(&body.did);
                     return Err(Error::new(
@@ -181,7 +176,7 @@ pub fn verify_log(
         config,
         backend,
     )?;
-    let anchored = prior_state_anchor || witness_anchored;
+    let anchored = witness_anchored;
     if config.anchor_threshold > 0 && !anchored {
         return Err(Error::new(
             ErrorCode::NotAnchored,
@@ -302,18 +297,41 @@ fn verify_record_signatures(
             ));
         }
     }
+    for key in &record.keys {
+        if !record
+            .envelope
+            .sigs
+            .iter()
+            .any(|entry| entry.key == key.multibase())
+        {
+            return Err(Error::new(
+                ErrorCode::BadSignature,
+                "required signature is missing",
+            ));
+        }
+    }
+
+    let mut signatures = HashMap::with_capacity(record.envelope.sigs.len());
+    for sig_entry in &record.envelope.sigs {
+        let key = record
+            .keys
+            .iter()
+            .find(|key| key.multibase() == sig_entry.key)
+            .expect("signature key membership checked above");
+        signatures.insert(
+            sig_entry.key.as_str(),
+            SignatureBytes::parse(key.algorithm(), &sig_entry.sig)?,
+        );
+    }
+
     let message = signing_bytes(
         record.envelope.body.record_type,
         &record.envelope.body.canonical_bytes,
     );
     for key in &record.keys {
-        let sig_entry = record
-            .envelope
-            .sigs
-            .iter()
-            .find(|entry| entry.key == key.multibase())
-            .ok_or_else(|| Error::new(ErrorCode::BadSignature, "required signature is missing"))?;
-        let signature = SignatureBytes::parse(key.algorithm(), &sig_entry.sig)?;
+        let signature = signatures
+            .get(key.multibase())
+            .expect("required signature presence checked above");
         let valid = backend.verify(key, &message, signature.bytes())?;
         if !valid {
             return Err(Error::new(
