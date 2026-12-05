@@ -282,6 +282,134 @@ fn failed_verification_does_not_create_or_update_state_file() {
 }
 
 #[test]
+fn mutation_commands_support_json_output() {
+    let dir = tempdir("mutation-json");
+    let stdout = run_ok(
+        &dir,
+        &[
+            "init",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--json",
+        ],
+    );
+    let output: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(output["valid"], true);
+    let did = output["did"].as_str().unwrap().to_owned();
+
+    let stdout = run_ok(
+        &dir,
+        &[
+            "bind",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--log",
+            "log.json",
+            "--json",
+        ],
+    );
+    let output: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(output["valid"], true);
+    assert_eq!(output["did"], did);
+
+    let stdout = run_ok(
+        &dir,
+        &[
+            "rotate",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--replacement-next-keys",
+            "next2.json",
+            "--log",
+            "log.json",
+            "--json",
+        ],
+    );
+    let output: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(output["valid"], true);
+
+    let stdout = run_ok(
+        &dir,
+        &[
+            "revoke",
+            "--keys",
+            "keys.json",
+            "--log",
+            "log.json",
+            "--json",
+        ],
+    );
+    let output: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(output["valid"], true);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mutation_usage_errors_are_json_when_requested() {
+    let dir = tempdir("mutation-json-error");
+    run_ok(
+        &dir,
+        &[
+            "init",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--json",
+        ],
+    );
+    let output = bin()
+        .current_dir(&dir)
+        .args([
+            "init",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next2.json",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(stdout["valid"], false);
+    assert!(stdout["error"].as_str().unwrap().contains("already exists"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn verify_rejects_oversized_input_before_parsing() {
+    let dir = tempdir("oversized-input");
+    let path = dir.join("oversized.json");
+    let file = fs::File::create(&path).unwrap();
+    file.set_len(100 * 1024 * 1024 + 1).unwrap();
+    let output = bin()
+        .current_dir(&dir)
+        .args(["verify", "oversized.json", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(stdout["error_code"], "KG_BAD_ENCODING");
+    assert!(stdout["error"].as_str().unwrap().contains("byte CLI limit"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn algorithm_disable_control_is_visible_in_help() {
+    let output = bin().args(["verify", "--help"]).output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("--disable-alg"));
+}
+
+#[test]
 fn policy_eval_reports_success_and_failure() {
     let dir = tempdir("policy");
     fs::write(

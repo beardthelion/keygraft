@@ -20,6 +20,8 @@ use pqpolicy::{Policy, PolicyError, VerifiedSigner};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+const MAX_INPUT_BYTES: u64 = 100 * 1024 * 1024;
+
 #[derive(Parser)]
 #[command(
     name = "keygraft",
@@ -38,6 +40,8 @@ enum Commands {
         keys: PathBuf,
         #[arg(long)]
         next_keys: PathBuf,
+        #[arg(long)]
+        json: bool,
     },
     Bind {
         #[arg(long)]
@@ -46,6 +50,8 @@ enum Commands {
         next_keys: PathBuf,
         #[arg(long)]
         log: PathBuf,
+        #[arg(long)]
+        json: bool,
     },
     Rotate {
         #[arg(long)]
@@ -56,12 +62,16 @@ enum Commands {
         replacement_next_keys: PathBuf,
         #[arg(long)]
         log: PathBuf,
+        #[arg(long)]
+        json: bool,
     },
     Revoke {
         #[arg(long)]
         keys: PathBuf,
         #[arg(long)]
         log: PathBuf,
+        #[arg(long)]
+        json: bool,
     },
     Verify {
         log: PathBuf,
@@ -75,7 +85,7 @@ enum Commands {
         witness: Vec<String>,
         #[arg(long, default_value_t = 0)]
         anchor_threshold: usize,
-        #[arg(long, hide = true)]
+        #[arg(long, help = "Disable a registered algorithm while verifying")]
         disable_alg: Vec<String>,
         #[arg(long)]
         json: bool,
@@ -173,8 +183,12 @@ struct StateEntry {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let json = match &cli.command {
-        Commands::Verify { json, .. } | Commands::PolicyEval { json, .. } => *json,
-        _ => false,
+        Commands::Init { json, .. }
+        | Commands::Bind { json, .. }
+        | Commands::Rotate { json, .. }
+        | Commands::Revoke { json, .. }
+        | Commands::Verify { json, .. }
+        | Commands::PolicyEval { json, .. } => *json,
     };
     match run(cli) {
         Ok(output) => {
@@ -182,7 +196,17 @@ fn main() -> ExitCode {
             ExitCode::from(0)
         }
         Err(CliFailure::Usage(message)) => {
-            eprintln!("error: {message}");
+            if json {
+                println!(
+                    "{}",
+                    json!({
+                        "valid": false,
+                        "error": message,
+                    })
+                );
+            } else {
+                eprintln!("error: {message}");
+            }
             ExitCode::from(2)
         }
         Err(CliFailure::Coded { code, message }) => {
@@ -205,19 +229,25 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<String, CliFailure> {
     match cli.command {
-        Commands::Init { keys, next_keys } => init(&keys, &next_keys),
+        Commands::Init {
+            keys,
+            next_keys,
+            json,
+        } => init(&keys, &next_keys, json),
         Commands::Bind {
             keys,
             next_keys,
             log,
-        } => bind(&keys, &next_keys, &log),
+            json,
+        } => bind(&keys, &next_keys, &log, json),
         Commands::Rotate {
             keys,
             next_keys,
             replacement_next_keys,
             log,
-        } => rotate(&keys, &next_keys, &replacement_next_keys, &log),
-        Commands::Revoke { keys, log } => revoke(&keys, &log),
+            json,
+        } => rotate(&keys, &next_keys, &replacement_next_keys, &log, json),
+        Commands::Revoke { keys, log, json } => revoke(&keys, &log, json),
         Commands::Verify {
             log,
             receipts,
@@ -315,7 +345,7 @@ fn backend() -> AwsLcBackend {
     AwsLcBackend
 }
 
-fn init(keys_path: &Path, next_keys_path: &Path) -> Result<String, CliFailure> {
+fn init(keys_path: &Path, next_keys_path: &Path, json_output: bool) -> Result<String, CliFailure> {
     if keys_path.exists() {
         return Err(CliFailure::Usage(format!(
             "key file {} already exists",
@@ -345,10 +375,25 @@ fn init(keys_path: &Path, next_keys_path: &Path) -> Result<String, CliFailure> {
     };
     write_private_keys(keys_path, &store)?;
     write_private_keys(next_keys_path, &next_store)?;
-    Ok(format!("initialized {}", did.as_str()))
+    if json_output {
+        Ok(json!({
+            "valid": true,
+            "did": did.as_str(),
+            "keys": keys_path.display().to_string(),
+            "next_keys": next_keys_path.display().to_string(),
+        })
+        .to_string())
+    } else {
+        Ok(format!("initialized {}", did.as_str()))
+    }
 }
 
-fn bind(keys_path: &Path, next_keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
+fn bind(
+    keys_path: &Path,
+    next_keys_path: &Path,
+    log_path: &Path,
+    json_output: bool,
+) -> Result<String, CliFailure> {
     if log_path.exists() && fs::metadata(log_path).map_err(io_usage)?.len() != 0 {
         return Err(CliFailure::Usage(format!(
             "log file {} is not empty",
@@ -373,7 +418,12 @@ fn bind(keys_path: &Path, next_keys_path: &Path, log_path: &Path) -> Result<Stri
     );
     let envelope = sign_envelope(SignatureType::Binding, &body, &current)?;
     write_log(log_path, &[envelope])?;
-    Ok(format!("wrote binding log to {}", log_path.display()))
+    mutation_success(
+        json_output,
+        format!("wrote binding log to {}", log_path.display()),
+        &store.did,
+        log_path,
+    )
 }
 
 fn rotate(
@@ -381,6 +431,7 @@ fn rotate(
     next_keys_path: &Path,
     replacement_next_keys_path: &Path,
     log_path: &Path,
+    json_output: bool,
 ) -> Result<String, CliFailure> {
     let mut store = read_keys(keys_path)?;
     let next_store = read_next_keys(next_keys_path)?;
@@ -404,10 +455,12 @@ fn rotate(
         validate_replacement_commitment(&last, &replacement, replacement_next_keys_path)?;
         store.current = next_store.next.clone();
         write_keys_update(keys_path, &store)?;
-        return Ok(format!(
-            "completed interrupted rotation in {}",
-            log_path.display()
-        ));
+        return mutation_success(
+            json_output,
+            format!("completed interrupted rotation in {}", log_path.display()),
+            &store.did,
+            log_path,
+        );
     }
 
     let replacement = if replacement_next_keys_path.exists() {
@@ -442,7 +495,30 @@ fn rotate(
     write_log(log_path, &log)?;
     store.current = next_store.next.clone();
     write_keys_update(keys_path, &store)?;
-    Ok(format!("appended rotation to {}", log_path.display()))
+    mutation_success(
+        json_output,
+        format!("appended rotation to {}", log_path.display()),
+        &store.did,
+        log_path,
+    )
+}
+
+fn mutation_success(
+    json_output: bool,
+    human: String,
+    did: &str,
+    log_path: &Path,
+) -> Result<String, CliFailure> {
+    if json_output {
+        Ok(json!({
+            "valid": true,
+            "did": did,
+            "log": log_path.display().to_string(),
+        })
+        .to_string())
+    } else {
+        Ok(human)
+    }
 }
 
 fn require_same_did(
@@ -475,7 +551,7 @@ fn validate_replacement_commitment(
     )))
 }
 
-fn revoke(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
+fn revoke(keys_path: &Path, log_path: &Path, json_output: bool) -> Result<String, CliFailure> {
     let store = read_keys(keys_path)?;
     let existing = read_log(log_path)?;
     verify_existing(&existing)?;
@@ -499,7 +575,12 @@ fn revoke(keys_path: &Path, log_path: &Path) -> Result<String, CliFailure> {
     log.push(envelope);
     verify_existing(&log)?;
     write_log(log_path, &log)?;
-    Ok(format!("appended revocation to {}", log_path.display()))
+    mutation_success(
+        json_output,
+        format!("appended revocation to {}", log_path.display()),
+        &store.did,
+        log_path,
+    )
 }
 
 struct CliVerifierConfig {
@@ -589,10 +670,10 @@ fn policy_eval(
     now: u64,
     json_output: bool,
 ) -> Result<String, CliFailure> {
-    let policy: Policy = serde_json::from_slice(&fs::read(policy_path).map_err(io_usage)?)
+    let policy: Policy = serde_json::from_slice(&read_bounded_input(policy_path)?)
         .map_err(|err| CliFailure::Usage(format!("invalid policy JSON: {err}")))?;
     let signers: Vec<VerifiedSigner> =
-        serde_json::from_slice(&fs::read(signers_path).map_err(io_usage)?)
+        serde_json::from_slice(&read_bounded_input(signers_path)?)
             .map_err(|err| CliFailure::Usage(format!("invalid signers JSON: {err}")))?;
     let result = policy
         .evaluate_verified(&signers, now)
@@ -691,14 +772,37 @@ fn sign_envelope(
     build_envelope(body, &sigs).map_err(CliFailure::keygraft)
 }
 
+fn read_bounded_input(path: &Path) -> Result<Vec<u8>, CliFailure> {
+    use std::io::Read;
+
+    let file = fs::File::open(path).map_err(io_usage)?;
+    let len = file.metadata().map_err(io_usage)?.len();
+    if len > MAX_INPUT_BYTES {
+        return Err(CliFailure::keygraft(Error::new(
+            ErrorCode::BadEncoding,
+            format!("input exceeds the {} byte CLI limit", MAX_INPUT_BYTES),
+        )));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    let mut limited = file.take(MAX_INPUT_BYTES + 1);
+    limited.read_to_end(&mut bytes).map_err(io_usage)?;
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err(CliFailure::keygraft(Error::new(
+            ErrorCode::BadEncoding,
+            format!("input exceeds the {} byte CLI limit", MAX_INPUT_BYTES),
+        )));
+    }
+    Ok(bytes)
+}
+
 fn read_keys(path: &Path) -> Result<KeyStore, CliFailure> {
-    let bytes = fs::read(path).map_err(io_usage)?;
+    let bytes = read_bounded_input(path)?;
     serde_json::from_slice(&bytes)
         .map_err(|err| CliFailure::Usage(format!("invalid key file {}: {err}", path.display())))
 }
 
 fn read_next_keys(path: &Path) -> Result<NextKeyStore, CliFailure> {
-    let bytes = fs::read(path).map_err(io_usage)?;
+    let bytes = read_bounded_input(path)?;
     serde_json::from_slice(&bytes).map_err(|err| {
         CliFailure::Usage(format!("invalid next-key file {}: {err}", path.display()))
     })
@@ -768,7 +872,7 @@ fn sync_parent(path: &Path) {
 }
 
 fn read_log(path: &Path) -> Result<Vec<Vec<u8>>, CliFailure> {
-    let raw = fs::read(path).map_err(io_usage)?;
+    let raw = read_bounded_input(path)?;
     if raw.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'[') {
         read_json_array_bytes_from(&raw)
     } else {
@@ -777,7 +881,7 @@ fn read_log(path: &Path) -> Result<Vec<Vec<u8>>, CliFailure> {
 }
 
 fn read_json_array_bytes(path: &Path) -> Result<Vec<Vec<u8>>, CliFailure> {
-    read_json_array_bytes_from(&fs::read(path).map_err(io_usage)?)
+    read_json_array_bytes_from(&read_bounded_input(path)?)
 }
 
 fn read_json_array_bytes_from(raw: &[u8]) -> Result<Vec<Vec<u8>>, CliFailure> {
@@ -824,7 +928,7 @@ fn load_state(path: &Path) -> Result<InMemoryState, CliFailure> {
     if !path.exists() {
         return Ok(state);
     }
-    let file: StateFile = serde_json::from_slice(&fs::read(path).map_err(io_usage)?)
+    let file: StateFile = serde_json::from_slice(&read_bounded_input(path)?)
         .map_err(|err| CliFailure::Usage(format!("invalid verifier state: {err}")))?;
     for entry in file.first_seen {
         state.remember(&entry.did, entry.seq, &entry.id);
