@@ -4,7 +4,14 @@
 
 An Ed25519 `did:key` signs a binding record that links it to an ML-DSA-65 key and commits to a SHA-256 hash of the next key set. If that record is anchored before Ed25519 breaks, the identity can keep rotating and verifying afterward. If it is not, nothing in this project can save it, and the spec says so.
 
-Status: **v0.1.0-draft** — spec, Rust workspace (`pqpolicy`, `keygraft`, `keygraft-cli`, `keygraft-check`), and 43 conformance vectors are implemented.
+Status: **v0.1.0** — published on crates.io (`pqpolicy`, `keygraft`), with a CLI, reference ML-DSA-65 witness, 43 conformance vectors, and independent Rust + TypeScript verifiers both passing `keygraft-check` with 0 failures.
+
+## Install
+
+```bash
+cargo add pqpolicy   # standalone, zero-crypto PQ threshold evaluator
+cargo add keygraft   # did:key binding, pre-rotation, and log verifier
+```
 
 ## Quickstart
 
@@ -32,18 +39,34 @@ TMP=$(mktemp -d)
 ./target/release/keygraft verify "$TMP/log.json" --json
 ```
 
-Run the conformance checker against the v0 test vectors:
+Anchor the log with the reference ML-DSA-65 witness:
+
+```bash
+cargo build --release -p keygraft-witness
+
+./target/release/keygraft-witness init --key "$TMP/witness.json" --json
+./target/release/keygraft-witness sign \
+  --key "$TMP/witness.json" \
+  --log "$TMP/log.json" \
+  --state "$TMP/witness-state.json" \
+  --out "$TMP/receipts.json"
+```
+
+Run the conformance checker against the v0 test vectors (Rust or TypeScript verifier):
 
 ```bash
 cargo run -p keygraft-check -- --bin target/release/keygraft --vectors vectors/v0
+cargo run -p keygraft-check -- --bin implementations/ts/keygraft-ts.ts --vectors vectors/v0
 ```
 
-## Workspace crates
+## Workspace & Implementations
 
-- `crates/pqpolicy`: standalone, `#![forbid(unsafe_code)]`, zero-crypto threshold evaluator (`k`, `min_q`, `allow`, `classical_cutoff`). Can be adopted independently by multi-sig or quorum systems (e.g. `gittuf`, SSH/DSSE/UCAN verifiers).
-- `crates/keygraft`: core library — strict JSON/JCS parser, multicodec key/signature registry, log verifier, witness receipts, and pluggable `CryptoBackend` (`aws-lc-rs` default, optional `backend-rustcrypto` for cross-backend verification).
+- `crates/pqpolicy`: standalone, `#![forbid(unsafe_code)]`, zero-crypto threshold evaluator (`k`, `min_q`, `allow`, `classical_cutoff`) plus an OpenSSH 10.6 hybrid signer adapter (`ssh-mldsa44-ed25519`).
+- `crates/keygraft`: core library — strict JSON/JCS parser, multicodec key/signature registry, log verifier, witness receipts, `adapter` boundary, and pluggable `CryptoBackend` (`aws-lc-rs` default, optional `backend-rustcrypto` for cross-backend verification).
 - `crates/keygraft-cli`: `keygraft` CLI (`init`, `bind`, `rotate`, `revoke`, `verify`, `policy-eval`) with `--json` output and stable exit codes.
-- `crates/keygraft-check`: language-agnostic conformance harness that grades any implementation against `vectors/v0/` by spec clause ID (`KG-1`–`KG-36`).
+- `crates/keygraft-witness`: reference ML-DSA-65 witness (`init`, `sign`, and minimal `serve` HTTP/1.1 server) with first-seen fork protection.
+- `crates/keygraft-check`: language-agnostic conformance harness grading any implementation against `vectors/v0/` by spec clause ID (`KG-1`–`KG-36`).
+- `implementations/ts`: independent TypeScript/Bun verifier (`@noble/post-quantum` + `@noble/curves`) passing all 43 v0 conformance vectors.
 
 ## Why
 
@@ -54,7 +77,6 @@ A `did:key` *is* the public key. Swapping signature algorithms for new artifacts
 - Not a new DID method with a resolver or a registry.
 - Not a replacement for Ed25519 in per-request authentication.
 - Not key encapsulation, envelopes, or encryption (harvest-now-decrypt-later is a separate problem).
-- Not SSH, GPG, or Sigstore integration in the MVP.
 - Not a promise that a forged rival log is impossible after a break. See the threat model in [docs/SPEC.md](docs/SPEC.md).
 
 ## Docs
