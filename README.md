@@ -2,71 +2,78 @@
 
 `keygraft` is a key-rotation and post-quantum binding layer for `did:key` identities, paired with `pqpolicy`, a standalone threshold policy evaluator that counts quantum-resistant signers separately from classical ones.
 
-An Ed25519 `did:key` signs a binding record that links it to an ML-DSA-65 key and commits to a SHA-256 hash of the next key set. If that record is anchored before Ed25519 breaks, the identity can keep rotating and verifying afterward. If it is not, nothing in this project can save it, and the spec says so.
+An Ed25519 `did:key` signs a binding record that links it to an ML-DSA-65 key and commits to a SHA-256 hash of the next key set (plus an optional offline recovery commitment in `v: 1`). If that record is anchored before Ed25519 breaks, the identity can keep rotating, recovering, and verifying afterward. If it is not, nothing in this project can save it, and the spec says so.
 
-Status: **v0.1.0** — published on crates.io (`pqpolicy`, `keygraft`), with a CLI, reference ML-DSA-65 witness, 43 conformance vectors, and independent Rust + TypeScript verifiers both passing `keygraft-check` with 0 failures.
+Status: **v0.2.0**, published on crates.io (`pqpolicy`, `keygraft`, `keygraft-cli`, `keygraft-witness`), integrated in production in [Twigpine/node](https://github.com/Twigpine/node), with independent Rust and TypeScript verifiers both passing `vectors/v0` and `vectors/v1` with 0 failures.
 
 ## Install
 
 ```bash
-cargo add pqpolicy   # standalone, zero-crypto PQ threshold evaluator
-cargo add keygraft   # did:key binding, pre-rotation, and log verifier
+cargo add pqpolicy   # standalone, zero-crypto PQ threshold evaluator + OpenSSH hybrid adapter
+cargo add keygraft   # did:key binding, pre-rotation, recovery, and log verifier
+
+cargo install keygraft-cli      # installs `keygraft` CLI
+cargo install keygraft-witness  # installs `keygraft-witness` reference ML-DSA-65 witness
 ```
 
 ## Quickstart
 
-Build the CLI and run a full `init -> bind -> rotate -> verify` lifecycle:
+Run a full `init -> bind -> rotate -> verify` lifecycle:
 
 ```bash
-cargo build --release -p keygraft-cli
-
 TMP=$(mktemp -d)
-./target/release/keygraft init \
-  --keys "$TMP/keys.json" \
-  --next-keys "$TMP/next-1.json"
-
-./target/release/keygraft bind \
+keygraft init \
   --keys "$TMP/keys.json" \
   --next-keys "$TMP/next-1.json" \
+  --recovery-keys "$TMP/recovery.json"
+
+keygraft bind \
+  --keys "$TMP/keys.json" \
+  --next-keys "$TMP/next-1.json" \
+  --recovery-keys "$TMP/recovery.json" \
   --log "$TMP/log.json"
 
-./target/release/keygraft rotate \
+keygraft rotate \
   --keys "$TMP/keys.json" \
   --next-keys "$TMP/next-1.json" \
   --replacement-next-keys "$TMP/next-2.json" \
   --log "$TMP/log.json"
 
-./target/release/keygraft verify "$TMP/log.json" --json
+keygraft verify "$TMP/log.json" --json
 ```
 
 Anchor the log with the reference ML-DSA-65 witness:
 
 ```bash
-cargo build --release -p keygraft-witness
-
-./target/release/keygraft-witness init --key "$TMP/witness.json" --json
-./target/release/keygraft-witness sign \
+keygraft-witness init --key "$TMP/witness.json" --json
+keygraft-witness sign \
   --key "$TMP/witness.json" \
   --log "$TMP/log.json" \
   --state "$TMP/witness-state.json" \
   --out "$TMP/receipts.json"
 ```
 
-Run the conformance checker against the v0 test vectors (Rust or TypeScript verifier):
+Run the conformance checker against both `vectors/v0` and `vectors/v1` (Rust or TypeScript verifier):
 
 ```bash
 cargo run -p keygraft-check -- --bin target/release/keygraft --vectors vectors/v0
+cargo run -p keygraft-check -- --bin target/release/keygraft --vectors vectors/v1
 cargo run -p keygraft-check -- --bin implementations/ts/keygraft-ts.ts --vectors vectors/v0
+cargo run -p keygraft-check -- --bin implementations/ts/keygraft-ts.ts --vectors vectors/v1
 ```
 
 ## Workspace & Implementations
 
 - `crates/pqpolicy`: standalone, `#![forbid(unsafe_code)]`, zero-crypto threshold evaluator (`k`, `min_q`, `allow`, `classical_cutoff`) plus an OpenSSH 10.6 hybrid signer adapter (`ssh-mldsa44-ed25519`).
-- `crates/keygraft`: core library — strict JSON/JCS parser, multicodec key/signature registry, log verifier, witness receipts, `adapter` boundary, and pluggable `CryptoBackend` (`aws-lc-rs` default, optional `backend-rustcrypto` for cross-backend verification).
-- `crates/keygraft-cli`: `keygraft` CLI (`init`, `bind`, `rotate`, `revoke`, `verify`, `policy-eval`) with `--json` output and stable exit codes.
+- `crates/keygraft`: core library with a strict JSON/JCS parser, multicodec key/signature registry (`Ed25519`, `ML-DSA-44/65/87`, `P-256`, `secp256k1`), `v: 0` & `v: 1` (offline recovery) log verifier, witness receipts, `adapter` boundary, and pluggable `CryptoBackend` (`aws-lc-rs` default, optional `backend-rustcrypto` for cross-backend verification).
+- `crates/keygraft-cli`: `keygraft` CLI (`init`, `bind`, `rotate`, `recover`, `revoke`, `verify`, `policy-eval`) with `--json` output and stable exit codes.
 - `crates/keygraft-witness`: reference ML-DSA-65 witness (`init`, `sign`, and minimal `serve` HTTP/1.1 server) with first-seen fork protection.
-- `crates/keygraft-check`: language-agnostic conformance harness grading any implementation against `vectors/v0/` by spec clause ID (`KG-1`–`KG-36`).
-- `implementations/ts`: independent TypeScript/Bun verifier (`@noble/post-quantum` + `@noble/curves`) passing all 43 v0 conformance vectors.
+- `crates/keygraft-check`: language-agnostic conformance harness grading any implementation against `vectors/v0/` and `vectors/v1/` by spec clause ID.
+- `implementations/ts`: independent TypeScript/Bun verifier (`@noble/post-quantum` + `@noble/curves`) passing all `v0` and `v1` conformance vectors.
+
+## Used in production
+
+- **[Twigpine/node](https://github.com/Twigpine/node)**: decentralized Git forge using `keygraft` for post-quantum `did:key` binding/rotation/revocation, CLI ML-DSA-65 request signing, RFC 9421 node authentication, and gossipsub log replication.
 
 ## Why
 
@@ -82,7 +89,7 @@ A `did:key` *is* the public key. Swapping signature algorithms for new artifacts
 ## Docs
 
 - [docs/IDEA.md](docs/IDEA.md): the problem, who needs it, prior art.
-- [docs/SPEC.md](docs/SPEC.md): draft v0 spec with clause IDs (`KG-1`–`KG-36`).
+- [docs/SPEC.md](docs/SPEC.md): v0.2 spec with clause IDs (`KG-1` through `KG-40`).
 
 ## License
 
