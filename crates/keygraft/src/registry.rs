@@ -3,6 +3,8 @@ use crate::{Error, ErrorCode};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Algorithm {
     Ed25519,
+    P256,
+    Secp256k1,
     MlDsa44,
     MlDsa65,
     MlDsa87,
@@ -12,6 +14,8 @@ impl Algorithm {
     pub const fn multicodec_code(self) -> u64 {
         match self {
             Self::Ed25519 => 0xed,
+            Self::P256 => 0x1200,
+            Self::Secp256k1 => 0xe7,
             Self::MlDsa44 => 0x1210,
             Self::MlDsa65 => 0x1211,
             Self::MlDsa87 => 0x1212,
@@ -21,6 +25,8 @@ impl Algorithm {
     pub const fn tag(self) -> &'static str {
         match self {
             Self::Ed25519 => "ed25519",
+            Self::P256 => "p256",
+            Self::Secp256k1 => "secp256k1",
             Self::MlDsa44 => "ml-dsa-44",
             Self::MlDsa65 => "ml-dsa-65",
             Self::MlDsa87 => "ml-dsa-87",
@@ -30,6 +36,7 @@ impl Algorithm {
     pub const fn public_key_len(self) -> usize {
         match self {
             Self::Ed25519 => 32,
+            Self::P256 | Self::Secp256k1 => 33,
             Self::MlDsa44 => 1312,
             Self::MlDsa65 => 1952,
             Self::MlDsa87 => 2592,
@@ -38,7 +45,7 @@ impl Algorithm {
 
     pub const fn signature_len(self) -> usize {
         match self {
-            Self::Ed25519 => 64,
+            Self::Ed25519 | Self::P256 | Self::Secp256k1 => 64,
             Self::MlDsa44 => 2420,
             Self::MlDsa65 => 3309,
             Self::MlDsa87 => 4627,
@@ -46,7 +53,7 @@ impl Algorithm {
     }
 
     pub const fn is_quantum_resistant(self) -> bool {
-        !matches!(self, Self::Ed25519)
+        matches!(self, Self::MlDsa44 | Self::MlDsa65 | Self::MlDsa87)
     }
 
     pub fn key_string_cap(self) -> usize {
@@ -60,12 +67,14 @@ impl Algorithm {
     pub fn from_tag(tag: &str) -> Result<Self, Error> {
         match tag {
             "ed25519" => Ok(Self::Ed25519),
+            "p256" => Ok(Self::P256),
+            "secp256k1" => Ok(Self::Secp256k1),
             "ml-dsa-44" => Ok(Self::MlDsa44),
             "ml-dsa-65" => Ok(Self::MlDsa65),
             "ml-dsa-87" => Ok(Self::MlDsa87),
             _ => Err(Error::new(
                 ErrorCode::UnknownAlgorithm,
-                format!("algorithm tag {tag} is not in the v0 registry"),
+                format!("algorithm tag {tag} is not in the registry"),
             )),
         }
     }
@@ -73,12 +82,14 @@ impl Algorithm {
     pub fn from_multicodec(code: u64) -> Result<Self, Error> {
         match code {
             0xed => Ok(Self::Ed25519),
+            0x1200 => Ok(Self::P256),
+            0xe7 => Ok(Self::Secp256k1),
             0x1210 => Ok(Self::MlDsa44),
             0x1211 => Ok(Self::MlDsa65),
             0x1212 => Ok(Self::MlDsa87),
             _ => Err(Error::new(
                 ErrorCode::UnknownAlgorithm,
-                format!("multicodec 0x{code:x} is not in the v0 registry"),
+                format!("multicodec 0x{code:x} is not in the registry"),
             )),
         }
     }

@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "clauses": {
+    "KG-37": {
+      "coverage": "vector",
+      "vectors": [
+        "valid-recovery",
+        "badcommitment-no-recovery-commitment"
+      ]
+    },
+    "KG-38": {
+      "coverage": "vector",
+      "vectors": [
+        "valid-recovery",
+        "badcommitment-recovery-keys",
+        "badcommitment-no-recovery-commitment",
+        "noqrkey-recovery"
+      ]
+    },
+    "KG-39": {
+      "coverage": "vector",
+      "vectors": [
+        "valid-recovery",
+        "valid-v1-binding",
+        "badencoding-v0-recovery-field",
+        "badencoding-v0-recovery-record",
+        "badencoding-unknown-version-2"
+      ]
+    },
+    "KG-40": {
+      "coverage": "vector",
+      "vectors": [
+        "valid-p256-secp256k1-registry"
+      ]
+    }
+  }
+}

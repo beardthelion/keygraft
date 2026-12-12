@@ -1,6 +1,6 @@
 [package]
 name = "keygraft-witness"
-version = "0.1.0"
+version = "0.2.0"
 description = "Reference post-quantum witness for keygraft pre-break anchoring"
 edition.workspace = true
 rust-version.workspace = true

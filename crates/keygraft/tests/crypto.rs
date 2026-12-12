@@ -15,13 +15,56 @@ const SEED: [u8; 32] = [7u8; 32];
 const BODY: &[u8] = br#"{"created":1,"did":"did:key:zexample","keys":[],"next":"uEiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","prev":null,"seq":0,"type":"binding","v":0}"#;
 
 #[cfg(all(feature = "backend-aws-lc", feature = "backend-rustcrypto"))]
-fn algorithms() -> [Algorithm; 4] {
+fn algorithms() -> [Algorithm; 6] {
     [
         Algorithm::Ed25519,
+        Algorithm::P256,
+        Algorithm::Secp256k1,
         Algorithm::MlDsa44,
         Algorithm::MlDsa65,
         Algorithm::MlDsa87,
     ]
+}
+
+#[cfg(all(feature = "backend-aws-lc", feature = "backend-rustcrypto"))]
+fn scalar_gt(left: &[u8], right: &[u8]) -> bool {
+    left.iter().cmp(right.iter()).is_gt()
+}
+
+#[cfg(all(feature = "backend-aws-lc", feature = "backend-rustcrypto"))]
+fn half_order(order: &[u8; 32]) -> [u8; 32] {
+    let mut half = [0u8; 32];
+    let mut carry = 0u8;
+    for (index, byte) in order.iter().enumerate() {
+        half[index] = (carry << 7) | (byte >> 1);
+        carry = byte & 1;
+    }
+    half
+}
+
+#[cfg(all(feature = "backend-aws-lc", feature = "backend-rustcrypto"))]
+fn complement_s(signature: &[u8], order: &[u8; 32]) -> Vec<u8> {
+    let mut complemented = signature.to_vec();
+    let mut borrow = 0u8;
+    for index in (0..32).rev() {
+        let minuend = order[index];
+        let subtrahend = signature[32 + index].wrapping_add(borrow);
+        complemented[32 + index] = minuend.wrapping_sub(subtrahend);
+        borrow =
+            u8::from(minuend < subtrahend || (borrow == 1 && signature[32 + index] == u8::MAX));
+    }
+    assert_eq!(borrow, 0);
+    complemented
+}
+
+#[cfg(all(feature = "backend-aws-lc", feature = "backend-rustcrypto"))]
+fn high_s_signature(signature: &[u8], order: &[u8; 32]) -> Vec<u8> {
+    let half = half_order(order);
+    if scalar_gt(&signature[32..64], &half) {
+        signature.to_vec()
+    } else {
+        complement_s(signature, order)
+    }
 }
 
 #[cfg(all(feature = "backend-aws-lc", feature = "backend-rustcrypto"))]
@@ -89,4 +132,40 @@ fn wrong_secret_is_rejected() {
         .public_from_secret(Algorithm::Ed25519, &[0u8; 31])
         .is_err());
     assert!(aws.sign(Algorithm::MlDsa65, &[0u8; 31], b"msg").is_err());
+}
+
+#[cfg(all(feature = "backend-aws-lc", feature = "backend-rustcrypto"))]
+#[test]
+fn high_s_ecdsa_signatures_verify_in_both_backends() {
+    const P256_ORDER: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63,
+        0x25, 0x51,
+    ];
+    const SECP256K1_ORDER: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xfe, 0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36,
+        0x41, 0x41,
+    ];
+    let aws = AwsLcBackend;
+    let rust = RustCryptoBackend;
+    let message = signing_bytes(SignatureType::Rotation, BODY);
+    for (algorithm, order) in [
+        (Algorithm::P256, P256_ORDER),
+        (Algorithm::Secp256k1, SECP256K1_ORDER),
+    ] {
+        let public_bytes = rust.public_from_secret(algorithm, &SEED).unwrap();
+        let public = PublicKey::from_bytes(algorithm, public_bytes).unwrap();
+        let signature = rust.sign(algorithm, &SEED, &message).unwrap();
+        let high = high_s_signature(&signature, &order);
+        assert!(scalar_gt(&high[32..64], &half_order(&order)));
+        assert!(
+            rust.verify(&public, &message, &high).unwrap(),
+            "rust backend rejected high-S {algorithm:?}"
+        );
+        assert!(
+            aws.verify(&public, &message, &high).unwrap(),
+            "aws-lc backend rejected high-S {algorithm:?}"
+        );
+    }
 }

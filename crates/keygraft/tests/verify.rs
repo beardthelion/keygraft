@@ -461,6 +461,7 @@ fn first_seen_state_is_not_anchor_evidence() {
         classical_cutoff: Some(200),
         trusted_witnesses: Vec::new(),
         anchor_threshold: 1,
+        max_record_version: 1,
     };
     let err = verify_log(&refs, &[], Some(&mut state), 300, &config, &backend()).unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotAnchored);
@@ -479,6 +480,7 @@ fn witness_receipt_anchors_stateless_log_before_cutoff() {
         classical_cutoff: Some(200),
         trusted_witnesses: vec![witness.public.multibase().to_owned()],
         anchor_threshold: 1,
+        max_record_version: 1,
     };
     let output = verify_bytes(&[binding_env], &[receipt], &config).unwrap();
     assert!(output.anchored());
@@ -496,6 +498,7 @@ fn missing_or_late_anchor_fails_closed() {
         classical_cutoff: Some(200),
         trusted_witnesses: vec![witness.public.multibase().to_owned()],
         anchor_threshold: 1,
+        max_record_version: 1,
     };
     let err = verify_bytes(std::slice::from_ref(&binding_env), &[], &config).unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotAnchored);
@@ -603,6 +606,7 @@ fn disabled_witness_algorithm_fails_unsupported_before_verification() {
         classical_cutoff: Some(200),
         trusted_witnesses: vec![witness.public.multibase().to_owned()],
         anchor_threshold: 1,
+        max_record_version: 1,
     };
     let backend = DisabledAlgorithmBackend {
         inner: backend(),
@@ -728,6 +732,7 @@ fn failed_unanchored_verification_does_not_remember_first_seen_state() {
         classical_cutoff: Some(200),
         trusted_witnesses: Vec::new(),
         anchor_threshold: 1,
+        max_record_version: 1,
     };
     let err = verify_log(&refs, &[], Some(&mut state), 300, &config, &backend()).unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotAnchored);

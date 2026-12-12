@@ -116,7 +116,7 @@ fn run(args: &Args) -> Result<usize, String> {
     let mut failures = 0;
     let mut clause_results: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for vector in vectors {
-        let outcome = run_vector(&args.bin, &vector);
+        let outcome = run_vector(&args.bin, &vector, manifest.version);
         let passed = outcome
             .as_ref()
             .is_ok_and(|expected| *expected == vector.expect);
@@ -159,7 +159,7 @@ fn load_manifest(root: &Path) -> Result<Manifest, String> {
         &fs::read(&path).map_err(|err| format!("cannot read {}: {err}", path.display()))?,
     )
     .map_err(|err| format!("invalid vector manifest {}: {err}", path.display()))?;
-    if manifest.version != 0 {
+    if manifest.version > 1 {
         return Err(format!(
             "unsupported vector manifest version {}",
             manifest.version
@@ -169,13 +169,18 @@ fn load_manifest(root: &Path) -> Result<Manifest, String> {
 }
 
 fn validate_manifest(manifest: &Manifest, vectors: &[Vector]) -> Result<(), String> {
+    let clause_range = if manifest.version == 0 {
+        1..=36
+    } else {
+        37..=40
+    };
     let mut by_name = BTreeMap::new();
     for vector in vectors {
         if by_name.insert(vector.name.clone(), vector).is_some() {
             return Err(format!("duplicate vector name {}", vector.name));
         }
     }
-    for index in 1..=36 {
+    for index in clause_range {
         let clause = format!("KG-{index}");
         if !manifest.clauses.contains_key(&clause) {
             return Err(format!("manifest lacks required clause {clause}"));
@@ -213,7 +218,7 @@ fn validate_manifest(manifest: &Manifest, vectors: &[Vector]) -> Result<(), Stri
     Ok(())
 }
 
-fn run_vector(binary: &Path, vector: &Vector) -> Result<String, String> {
+fn run_vector(binary: &Path, vector: &Vector, spec_version: u64) -> Result<String, String> {
     let dir = std::env::temp_dir().join(format!(
         "keygraft-check-{}-{}",
         vector
@@ -226,20 +231,30 @@ fn run_vector(binary: &Path, vector: &Vector) -> Result<String, String> {
     }
     fs::create_dir(&dir).map_err(|err| err.to_string())?;
     let result = match vector.kind.as_str() {
-        "verify" => run_verify_vector(binary, vector, &dir),
+        "verify" => run_verify_vector(binary, vector, &dir, spec_version),
         "policy" => run_policy_vector(binary, vector, &dir),
-        "fork" => run_fork_vector(binary, vector, &dir),
-        "forked-branch" => run_forked_branch_vector(binary, vector, &dir),
+        "fork" => run_fork_vector(binary, vector, &dir, spec_version),
+        "forked-branch" => run_forked_branch_vector(binary, vector, &dir, spec_version),
         kind => Err(format!("unknown vector kind {kind}")),
     };
     let _ = fs::remove_dir_all(&dir);
     result
 }
 
-fn run_verify_vector(binary: &Path, vector: &Vector, dir: &Path) -> Result<String, String> {
+fn run_verify_vector(
+    binary: &Path,
+    vector: &Vector,
+    dir: &Path,
+    spec_version: u64,
+) -> Result<String, String> {
     let log_path = write_json_file(dir, "log.json", &json!(vector.log))?;
     let mut command = Command::new(binary);
-    command.arg("verify").arg(&log_path).arg("--json");
+    command
+        .arg("verify")
+        .arg(&log_path)
+        .arg("--max-record-version")
+        .arg(spec_version.to_string())
+        .arg("--json");
     if !vector.receipts.is_empty() {
         let receipts = write_json_file(dir, "receipts.json", &json!(vector.receipts))?;
         command.arg("--receipts").arg(receipts);
@@ -286,7 +301,12 @@ fn run_policy_vector(binary: &Path, vector: &Vector, dir: &Path) -> Result<Strin
     command_output(command)
 }
 
-fn run_fork_vector(binary: &Path, vector: &Vector, dir: &Path) -> Result<String, String> {
+fn run_fork_vector(
+    binary: &Path,
+    vector: &Vector,
+    dir: &Path,
+    spec_version: u64,
+) -> Result<String, String> {
     let state = dir.join("state.json");
     let first = write_json_file(dir, "first.json", &json!(vector.first_log))?;
     let first_output = Command::new(binary)
@@ -294,6 +314,8 @@ fn run_fork_vector(binary: &Path, vector: &Vector, dir: &Path) -> Result<String,
         .arg(&first)
         .arg("--state")
         .arg(&state)
+        .arg("--max-record-version")
+        .arg(spec_version.to_string())
         .arg("--json")
         .output()
         .map_err(|err| err.to_string())?;
@@ -310,11 +332,18 @@ fn run_fork_vector(binary: &Path, vector: &Vector, dir: &Path) -> Result<String,
         .arg(rival)
         .arg("--state")
         .arg(state)
+        .arg("--max-record-version")
+        .arg(spec_version.to_string())
         .arg("--json");
     command_output(command)
 }
 
-fn run_forked_branch_vector(binary: &Path, vector: &Vector, dir: &Path) -> Result<String, String> {
+fn run_forked_branch_vector(
+    binary: &Path,
+    vector: &Vector,
+    dir: &Path,
+    spec_version: u64,
+) -> Result<String, String> {
     let state = dir.join("state.json");
     let first = write_json_file(dir, "first.json", &json!(vector.first_log))?;
     let first_output = Command::new(binary)
@@ -322,6 +351,8 @@ fn run_forked_branch_vector(binary: &Path, vector: &Vector, dir: &Path) -> Resul
         .arg(&first)
         .arg("--state")
         .arg(&state)
+        .arg("--max-record-version")
+        .arg(spec_version.to_string())
         .arg("--json")
         .output()
         .map_err(|err| err.to_string())?;
@@ -339,6 +370,8 @@ fn run_forked_branch_vector(binary: &Path, vector: &Vector, dir: &Path) -> Resul
             .arg(&rival)
             .arg("--state")
             .arg(&state)
+            .arg("--max-record-version")
+            .arg(spec_version.to_string())
             .arg("--json");
         command
     })?;
@@ -352,6 +385,8 @@ fn run_forked_branch_vector(binary: &Path, vector: &Vector, dir: &Path) -> Resul
         .arg(revisit)
         .arg("--state")
         .arg(state)
+        .arg("--max-record-version")
+        .arg(spec_version.to_string())
         .arg("--json");
     command_output(command)
 }

@@ -67,7 +67,7 @@ fn strings(value: &serde_json::Value, field: &str) -> Vec<Vec<u8>> {
         .unwrap_or_default()
 }
 
-fn config(value: &serde_json::Value) -> (VerifierConfig, Vec<Algorithm>) {
+fn config(value: &serde_json::Value, spec_version: u64) -> (VerifierConfig, Vec<Algorithm>) {
     let empty = serde_json::Value::Null;
     let config = value.get("config").unwrap_or(&empty);
     let verifier = VerifierConfig {
@@ -87,6 +87,7 @@ fn config(value: &serde_json::Value) -> (VerifierConfig, Vec<Algorithm>) {
             .get("anchor_threshold")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or_default() as usize,
+        max_record_version: spec_version,
     };
     let disabled = config
         .get("disabled_algorithms")
@@ -106,10 +107,11 @@ fn verify_outcome(
     vector: &serde_json::Value,
     log_field: &str,
     inner: &dyn CryptoBackend,
+    spec_version: u64,
 ) -> String {
     let log = strings(vector, log_field);
     let receipts = strings(vector, "receipts");
-    let (config, disabled) = config(vector);
+    let (config, disabled) = config(vector, spec_version);
     let backend = FilteringBackend { inner, disabled };
     let log_refs = log.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let receipt_refs = receipts.iter().map(Vec::as_slice).collect::<Vec<_>>();
@@ -119,10 +121,14 @@ fn verify_outcome(
     }
 }
 
-fn fork_outcome(vector: &serde_json::Value, inner: &dyn CryptoBackend) -> String {
+fn fork_outcome(
+    vector: &serde_json::Value,
+    inner: &dyn CryptoBackend,
+    spec_version: u64,
+) -> String {
     let first = strings(vector, "first_log");
     let rival = strings(vector, "rival_log");
-    let (config, disabled) = config(vector);
+    let (config, disabled) = config(vector, spec_version);
     let backend = FilteringBackend { inner, disabled };
     let first_refs = first.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let rival_refs = rival.iter().map(Vec::as_slice).collect::<Vec<_>>();
@@ -136,11 +142,15 @@ fn fork_outcome(vector: &serde_json::Value, inner: &dyn CryptoBackend) -> String
     }
 }
 
-fn forked_branch_outcome(vector: &serde_json::Value, inner: &dyn CryptoBackend) -> String {
+fn forked_branch_outcome(
+    vector: &serde_json::Value,
+    inner: &dyn CryptoBackend,
+    spec_version: u64,
+) -> String {
     let first = strings(vector, "first_log");
     let rival = strings(vector, "rival_log");
     let revisit = strings(vector, "revisit_log");
-    let (config, disabled) = config(vector);
+    let (config, disabled) = config(vector, spec_version);
     let backend = FilteringBackend { inner, disabled };
     let first_refs = first.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let rival_refs = rival.iter().map(Vec::as_slice).collect::<Vec<_>>();
@@ -172,7 +182,8 @@ fn validate_manifest(root: &Path) {
         &std::fs::read(root.join("manifest.json")).expect("read vector manifest"),
     )
     .expect("parse vector manifest");
-    assert_eq!(manifest["version"], 0);
+    let manifest_version = manifest["version"].as_u64().unwrap();
+    assert!(manifest_version <= 1);
     let clauses = manifest["clauses"].as_object().unwrap();
     let mut vectors = std::collections::BTreeMap::new();
     for directory in ["positive", "negative"] {
@@ -186,7 +197,12 @@ fn validate_manifest(root: &Path) {
             );
         }
     }
-    for index in 1..=36 {
+    let clause_range = if manifest_version == 0 {
+        1..=36
+    } else {
+        37..=40
+    };
+    for index in clause_range {
         let clause = format!("KG-{index}");
         assert!(clauses.contains_key(&clause), "manifest lacks {clause}");
     }
@@ -216,9 +232,8 @@ fn validate_manifest(root: &Path) {
     }
 }
 
-#[test]
-fn v0_verify_vectors_agree_across_backends() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/v0");
+fn verify_vectors_agree_across_backends(version: u64, minimum_count: usize) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../vectors/v{version}"));
     validate_manifest(&root);
     let aws = AwsLcBackend.backend();
     let rust = RustCryptoBackend.backend();
@@ -241,9 +256,9 @@ fn v0_verify_vectors_agree_across_backends() {
                 .unwrap();
             for (backend_name, backend) in [("aws-lc-rs", &aws), ("rustcrypto", &rust)] {
                 let actual = match kind {
-                    "fork" => fork_outcome(&vector, backend.as_ref()),
-                    "forked-branch" => forked_branch_outcome(&vector, backend.as_ref()),
-                    _ => verify_outcome(&vector, "log", backend.as_ref()),
+                    "fork" => fork_outcome(&vector, backend.as_ref(), version),
+                    "forked-branch" => forked_branch_outcome(&vector, backend.as_ref(), version),
+                    _ => verify_outcome(&vector, "log", backend.as_ref(), version),
                 };
                 assert_eq!(
                     actual,
@@ -259,7 +274,17 @@ fn v0_verify_vectors_agree_across_backends() {
         }
     }
     assert!(
-        count >= 32,
-        "expected the v0 vector suite to be loaded, got {count}"
+        count >= minimum_count,
+        "expected the v{version} vector suite to be loaded, got {count}"
     );
+}
+
+#[test]
+fn v0_verify_vectors_agree_across_backends() {
+    verify_vectors_agree_across_backends(0, 32);
+}
+
+#[test]
+fn v1_verify_vectors_agree_across_backends() {
+    verify_vectors_agree_across_backends(1, 9);
 }

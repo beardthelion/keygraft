@@ -8,11 +8,23 @@ use crate::{Error, ErrorCode};
 
 pub const MAX_LOG_RECORDS: usize = 1024;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifierConfig {
     pub classical_cutoff: Option<u64>,
     pub trusted_witnesses: Vec<String>,
     pub anchor_threshold: usize,
+    pub max_record_version: u64,
+}
+
+impl Default for VerifierConfig {
+    fn default() -> Self {
+        Self {
+            classical_cutoff: None,
+            trusted_witnesses: Vec::new(),
+            anchor_threshold: 0,
+            max_record_version: 1,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +86,7 @@ pub fn verify_log(
 
     let mut records = Vec::with_capacity(envelope_bytes.len());
     for bytes in envelope_bytes {
-        records.push(validate_envelope(bytes, backend)?);
+        records.push(validate_envelope(bytes, backend, config)?);
     }
 
     let root_did = RootDid::parse(&records[0].envelope.body.did)?;
@@ -147,6 +159,9 @@ pub fn verify_log(
                 SignatureType::Rotation => {
                     check_rotation_commitment(record, previous)?;
                 }
+                SignatureType::Recovery => {
+                    check_recovery_commitment(record, previous)?;
+                }
                 SignatureType::Revocation => {
                     check_revocation_keys(record, previous)?;
                 }
@@ -203,8 +218,18 @@ pub fn verify_log(
     })
 }
 
-fn validate_envelope(bytes: &[u8], backend: &dyn CryptoBackend) -> Result<ValidatedRecord, Error> {
+fn validate_envelope(
+    bytes: &[u8],
+    backend: &dyn CryptoBackend,
+    config: &VerifierConfig,
+) -> Result<ValidatedRecord, Error> {
     let envelope = Envelope::parse(bytes)?;
+    if envelope.body.version > config.max_record_version {
+        return Err(Error::new(
+            ErrorCode::BadEncoding,
+            "record version exceeds the configured specification version",
+        ));
+    }
     let mut keys = Vec::with_capacity(envelope.body.keys.len());
     let mut unique_keys = HashSet::new();
     for key_string in &envelope.body.keys {
@@ -232,6 +257,9 @@ fn validate_envelope(bytes: &[u8], backend: &dyn CryptoBackend) -> Result<Valida
         .as_deref()
         .map(Commitment::parse)
         .transpose()?;
+    if let Some(recovery) = envelope.body.recovery.as_deref() {
+        Commitment::parse(recovery)?;
+    }
     preflight_signature_lengths(&envelope, &keys)?;
     Ok(ValidatedRecord {
         envelope,
@@ -280,7 +308,7 @@ fn check_state_record(
 fn check_key_set(record: &ValidatedRecord, _binding: bool) -> Result<(), Error> {
     if matches!(
         record.envelope.body.record_type,
-        SignatureType::Binding | SignatureType::Rotation
+        SignatureType::Binding | SignatureType::Rotation | SignatureType::Recovery
     ) && !record
         .keys
         .iter()
@@ -307,6 +335,24 @@ fn check_rotation_commitment(record: &ValidatedRecord, previous: &Envelope) -> R
         return Err(Error::new(
             ErrorCode::BadCommitment,
             "rotation keys do not match the previous next commitment",
+        ));
+    }
+    Ok(())
+}
+
+fn check_recovery_commitment(record: &ValidatedRecord, previous: &Envelope) -> Result<(), Error> {
+    let previous_recovery = previous.body.recovery.as_deref().ok_or_else(|| {
+        Error::new(
+            ErrorCode::BadCommitment,
+            "previous record has no recovery commitment",
+        )
+    })?;
+    let previous_recovery = Commitment::parse(previous_recovery)?;
+    let actual = Commitment::from_data(&record.envelope.body.keys_json_bytes());
+    if !actual.ct_eq(&previous_recovery) {
+        return Err(Error::new(
+            ErrorCode::BadCommitment,
+            "recovery keys do not match the previous recovery commitment",
         ));
     }
     Ok(())

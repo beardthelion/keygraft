@@ -1,6 +1,6 @@
 # keygraft conformance vectors
 
-`v0/` contains versioned JSON vectors for draft v0 of `docs/SPEC.md`. A vector is a JSON object:
+`v0/` contains versioned JSON vectors for draft v0 of `docs/SPEC.md`. `v1/` contains the supplemental v0.2 vectors for recovery and the added ECDSA registry algorithms. The checker reads the manifest version and evaluates each suite under that record-version ceiling, so the frozen v0 suite still rejects `v: 1` while the v1 suite accepts it. A vector is a JSON object:
 
 ```json
 {
@@ -33,6 +33,7 @@ Run the reference implementation:
 
 ```sh
 cargo run -p keygraft-check -- --bin target/debug/keygraft --vectors vectors/v0
+cargo run -p keygraft-check -- --bin target/debug/keygraft --vectors vectors/v1
 ```
 
 The runner exits 0 only when every vector produces its exact expected result and prints a clause-by-clause table. Some spec clauses are operational or informational rather than wire-visible (`KG-20`, `KG-25`, `KG-35`, and `KG-36`); those are covered by implementation tests, review, or this vector suite itself rather than a standalone vector. `KG-6` and `KG-12` are exercised in the crate's unit tests as well as indirectly by the length-cap and signature-verification vectors.

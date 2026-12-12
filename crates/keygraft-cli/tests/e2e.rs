@@ -90,6 +90,108 @@ fn init_bind_rotate_revoke_verify_lifecycle() {
 }
 
 #[test]
+fn recovery_lifecycle_and_missing_commitment_failure() {
+    let dir = tempdir("recovery-lifecycle");
+    run_ok(
+        &dir,
+        &[
+            "init",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--recovery-keys",
+            "recovery1.json",
+        ],
+    );
+    run_ok(
+        &dir,
+        &[
+            "bind",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--recovery-keys",
+            "recovery1.json",
+            "--log",
+            "log.json",
+        ],
+    );
+    let before: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("keys.json")).unwrap()).unwrap();
+    run_ok(
+        &dir,
+        &[
+            "recover",
+            "--keys",
+            "keys.json",
+            "--recovery-keys",
+            "recovery1.json",
+            "--replacement-next-keys",
+            "next2.json",
+            "--replacement-recovery-keys",
+            "recovery2.json",
+            "--log",
+            "log.json",
+        ],
+    );
+    let stdout = run_ok(&dir, &["verify", "log.json", "--json"]);
+    let output: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(output["valid"], true);
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("keys.json")).unwrap()).unwrap();
+    assert_ne!(before["current"], after["current"]);
+    fs::remove_dir_all(&dir).unwrap();
+
+    let dir = tempdir("recovery-without-commitment");
+    run_ok(
+        &dir,
+        &[
+            "init",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--recovery-keys",
+            "recovery1.json",
+        ],
+    );
+    run_ok(
+        &dir,
+        &[
+            "bind",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next1.json",
+            "--log",
+            "log.json",
+        ],
+    );
+    let output = bin()
+        .current_dir(&dir)
+        .args([
+            "recover",
+            "--keys",
+            "keys.json",
+            "--recovery-keys",
+            "recovery1.json",
+            "--replacement-next-keys",
+            "next2.json",
+            "--log",
+            "log.json",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(stdout["error_code"], "KG_BAD_COMMITMENT");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn verify_failure_exits_one_with_stable_error_code() {
     let dir = tempdir("failure");
     fs::write(dir.join("bad.json"), "not json").unwrap();

@@ -1,6 +1,6 @@
 [package]
 name = "keygraft"
-version = "0.1.0"
+version = "0.2.0"
 description = "Post-quantum did:key binding and pre-rotation log verifier"
 edition.workspace = true
 rust-version.workspace = true
@@ -10,10 +10,10 @@ repository.workspace = true
 [features]
 default = ["backend-aws-lc"]
 backend-aws-lc = ["dep:aws-lc-rs"]
-backend-rustcrypto = ["dep:ed25519-dalek", "dep:ml-dsa", "dep:getrandom"]
+backend-rustcrypto = ["dep:ed25519-dalek", "dep:ml-dsa", "dep:getrandom", "dep:p256", "dep:k256"]
 
 [dependencies]
-pqpolicy = { version = "0.1.0", path = "../pqpolicy" }
+pqpolicy = { version = "0.2.0", path = "../pqpolicy" }
 base64 = "0.22.1"
 bs58 = "0.5.1"
 sha2 = "0.10.9"
@@ -21,6 +21,8 @@ aws-lc-rs = { version = "1.18.0", optional = true }
 ed25519-dalek = { version = "3.0.0", optional = true }
 ml-dsa = { version = "0.1.2", optional = true }
 getrandom = { version = "0.2.17", optional = true }
+p256 = { version = "0.13.2", optional = true }
+k256 = { version = "0.13.4", optional = true }
 
 [dev-dependencies]
 base64 = "0.22.1"

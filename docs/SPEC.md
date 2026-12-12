@@ -1,15 +1,15 @@
-# keygraft spec, draft v0
+# keygraft spec, draft v0.2
 
-Date: 2026-12-04. Status: draft v0 (blocking open items resolved, ready for vectors). Deferred items are marked DEFERRED.
+Date: 2026-12-11. Status: draft v0.2. v0 records remain valid; v1 records add optional offline recovery commitments. Deferred items are marked DEFERRED.
 
-Each normative clause starts with an ID like [KG-12]. IDs are assigned in document order and will be frozen when v0 is tagged. The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174.
+Each normative clause starts with an ID like [KG-12]. KG-1 through KG-36 are frozen from v0. KG-37 through KG-40 are appended by v0.2 and keep those numbers wherever they appear in the document. The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174.
 
 ## 1. Terminology
 
 - Identity: a controller whose root identifier is an Ed25519 did:key.
 - Root DID: the did:key string of the Ed25519 key that signed the first record. It never changes.
 - Key set: an ordered list of public keys, each with an algorithm tag.
-- Record: a signed statement in the identity's log. Three types: binding, rotation, revocation.
+- Record: a signed statement in the identity's log. Four types: binding, rotation, recovery, revocation.
 - Log: the sequence of records for one identity, linked by hash.
 - Quantum-resistant (QR): an algorithm in the registry (section 3) marked yes. Ed25519 is not QR. ML-DSA is.
 - Verifier: any program that checks a log or evaluates a policy.
@@ -18,7 +18,7 @@ Each normative clause starts with an ID like [KG-12]. IDs are assigned in docume
 
 ## 2. Identifiers
 
-[KG-1] The root DID MUST be a did:key whose method-specific id decodes to an Ed25519 public key (multicodec 0xed, 32 bytes). keygraft defines no new DID method in v0.
+[KG-1] The root DID MUST be a did:key whose method-specific id decodes to an Ed25519 public key (multicodec 0xed, 32 bytes). keygraft defines no new DID method in v0.2.
 
 [KG-2] A key in a record is written as a multibase string: the letter `u` followed by the unpadded base64url encoding of (unsigned-varint multicodec code, then raw public key bytes). Multicodec codes come from https://github.com/multiformats/multicodec/blob/master/table.csv, where the Ed25519 and ML-DSA entries are still marked draft.
 
@@ -26,32 +26,34 @@ Each normative clause starts with an ID like [KG-12]. IDs are assigned in docume
 
 [KG-4] Implementations MUST NOT apply a single fixed maximum length to a did:key or key string. Caps are per key type (section 3). This corrects the pattern in `twigpine-core/src/did.rs:110` (a 64-character cap), which would reject every ML-DSA key.
 
-Note: v0 does not define a `did:key` string form for ML-DSA keys (tracked upstream in w3c-ccg/did-key-spec #74) and does not define a `did:keygraft` method. Keys inside records use the multibase base64url form in [KG-2].
+Note: v0.2 does not define a `did:key` string form for ML-DSA keys (tracked upstream in w3c-ccg/did-key-spec #74) and does not define a `did:keygraft` method. Keys inside records use the multibase base64url form in [KG-2].
 
 ## 3. Algorithm registry and length caps
 
 | Algorithm | Multicodec | Varint prefix | Public key | Signature | QR |
 |---|---|---|---|---|---|
 | Ed25519 | 0xed | ed 01 | 32 B | 64 B | no |
+| P-256 | 0x1200 | 80 24 | 33 B compressed SEC1 | 64 B raw `r\|\|s` | no |
+| secp256k1 | 0xe7 | e7 01 | 33 B compressed SEC1 | 64 B raw `r\|\|s` | no |
 | ML-DSA-44 | 0x1210 | 90 24 | 1312 B | 2420 B | yes |
 | ML-DSA-65 | 0x1211 | 91 24 | 1952 B | 3309 B | yes |
 | ML-DSA-87 | 0x1212 | 92 24 | 2592 B | 4627 B | yes |
 
 Sizes for ML-DSA are the FIPS 204 parameter-set values: https://csrc.nist.gov/pubs/fips/204/final. The 2420 and 3309 byte figures also appear in didwebvh #280.
 
-[KG-5] Verifiers MUST implement Ed25519 and ML-DSA-65. Verifiers MAY implement ML-DSA-44 and ML-DSA-87. Producers SHOULD use ML-DSA-65. A verifier that meets a registered but unimplemented algorithm MUST fail with KG_UNSUPPORTED_ALG, not skip the key.
+[KG-5] Verifiers MUST implement Ed25519 and ML-DSA-65. Verifiers MAY implement P-256, secp256k1, ML-DSA-44 and ML-DSA-87. Producers SHOULD use ML-DSA-65. A verifier that meets a registered but unimplemented algorithm MUST fail with KG_UNSUPPORTED_ALG, not skip the key.
 
 [KG-6] Caps derived from the table, applied before any cryptographic work:
 
-- Key string (`u` + base64url): Ed25519 47 chars, ML-DSA-44 1753, ML-DSA-65 2607, ML-DSA-87 3460.
-- Signature string (base64url, no multibase prefix): Ed25519 86 chars, ML-DSA-44 3227, ML-DSA-65 4412, ML-DSA-87 6170.
+- Key string (`u` + base64url): Ed25519 47 chars, P-256 48, secp256k1 48, ML-DSA-44 1753, ML-DSA-65 2607, ML-DSA-87 3460.
+- Signature string (base64url, no multibase prefix): Ed25519 86 chars, P-256 86, secp256k1 86, ML-DSA-44 3227, ML-DSA-65 4412, ML-DSA-87 6170.
 - did:key method-specific id (base58btc multibase): at most 1 + ceil(1.38 * (varint length + key length)) characters, which is 48 for Ed25519.
 
 [KG-7] A signature whose decoded length is not exactly the registry length MUST be rejected with KG_BAD_LENGTH. Verifiers MUST NOT accept truncated, padded or concatenated signatures.
 
-[KG-8] A serialized envelope MUST NOT exceed 96 KiB, and a key set MUST NOT hold more than 8 keys. (A 2-key Ed25519 + ML-DSA-65 hybrid set is ~11 KiB; 96 KiB leaves headroom for up to 8 ML-DSA-87 keys and signatures while bounding memory before parsing.)
+[KG-40] P-256 and secp256k1 public keys MUST be compressed SEC1 points (33 bytes). Their signatures MUST be fixed-width 32-byte `r` followed by fixed-width 32-byte `s` over SHA-256(message). Verifiers MUST accept either high-S or low-S `s` values; record ids exclude signatures, so ECDSA signature malleability does not change a record id.
 
-DEFERRED (post-v0): P-256 (0x1200) and secp256k1 (0xe7) are common in did:key deployments. They are not in v0; adding them later is a registry change ([KG-34]), not a format change.
+[KG-8] A serialized envelope MUST NOT exceed 96 KiB, and a key set MUST NOT hold more than 8 keys. (A 2-key Ed25519 + ML-DSA-65 hybrid set is ~11 KiB; 96 KiB leaves headroom for up to 8 ML-DSA-87 keys and signatures while bounding memory before parsing.)
 
 ## 4. Canonical encoding and signed bytes
 
@@ -68,11 +70,12 @@ Why JCS: the Twigpine attestation code already signs a JCS input with a domain s
 - `keygraft/v0/binding\n`
 - `keygraft/v0/rotation\n`
 - `keygraft/v0/revocation\n`
+- `keygraft/v0/recovery\n`
 - `keygraft/v0/receipt\n` (witness receipts, section 8)
 
-[KG-12] Domain strings are fixed per record type. A signature made for one type MUST NOT verify as another. The body also carries its `type`, and a verifier MUST check that the body's type matches the domain string it used. For ML-DSA (FIPS 204), producers and verifiers MUST use pure mode with an empty context string (`""`, length 0) in v0; domain separation is carried by the message prefix in [KG-11] so that `aws-lc-rs` (whose stable API uses empty context) and pure-Rust implementations interoperate.
+[KG-12] Domain strings are fixed per record type. A signature made for one type MUST NOT verify as another. The body also carries its `type`, and a verifier MUST check that the body's type matches the domain string it used. For ML-DSA (FIPS 204), producers and verifiers MUST use pure mode with an empty context string (`""`, length 0) in v0 and v1; domain separation is carried by the message prefix in [KG-11] so that `aws-lc-rs` (whose stable API uses empty context) and pure-Rust implementations interoperate.
 
-Note: JCS is locked for v0 (deterministic CBOR is not used). Independent signatures per key are locked for v0 rather than IETF LAMPS composite signatures (`draft-ietf-lamps-pq-composite-sigs`), which target X.509/CMS and remain draft.
+Note: JCS is locked for v0 and v1 (deterministic CBOR is not used). Independent signatures per key are locked rather than IETF LAMPS composite signatures (`draft-ietf-lamps-pq-composite-sigs`), which target X.509/CMS and remain draft.
 
 ## 5. Record types
 
@@ -82,8 +85,8 @@ Body fields common to all types:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `v` | integer | Spec version. 0 for this draft. |
-| `type` | string | `binding`, `rotation` or `revocation`. |
+| `v` | integer | Record version. 0 or 1 in v0.2. |
+| `type` | string | `binding`, `rotation`, `recovery` or `revocation`. |
 | `did` | string | The root DID. |
 | `seq` | integer | 0 for the binding, then 1, 2, and so on. |
 | `prev` | string or null | Record id of the previous record. `null` only when `seq` is 0. |
@@ -93,7 +96,7 @@ Record id: the multibase base64url (`u`) encoding of the SHA-256 multihash (byte
 
 ### 5.1 Binding
 
-Extra fields: `keys` (key set) and `next` (next-key commitment).
+Extra fields: `keys` (key set), `next` (next-key commitment), and optionally `recovery` (recovery-key commitment).
 
 [KG-13] A binding MUST have `seq` 0 and `prev` null. `keys[0]` MUST be an Ed25519 key that is exactly the key encoded in `did`. The set MUST contain at least one QR key. A binding is signed by every key in `keys`, which makes it a hybrid signature: the Ed25519 key proves it consents, and the QR key proves its holder consents.
 
@@ -101,31 +104,37 @@ Extra fields: `keys` (key set) and `next` (next-key commitment).
 
 ### 5.2 Rotation
 
-Extra fields: `keys` (the new key set) and `next` (commitment for the set after this one).
+Extra fields: `keys` (the new key set), `next` (commitment for the set after this one), and optionally `recovery` (commitment for the recovery set after this one).
 
 [KG-15] A rotation MUST have `seq` equal to the previous seq plus 1 and `prev` equal to the previous record id. The `keys` value MUST satisfy: the multihash defined in section 6 over the JCS bytes of the `keys` array equals the previous record's `next`. The new set MUST contain at least one QR key. The rotation MUST be signed by every key in its own `keys`.
 
 [KG-16] A rotation need not be signed by any key in the previous set. The authority to rotate comes from knowing a preimage of the previous commitment. This is deliberate: if Ed25519 is broken, a signature by the old Ed25519 key proves nothing, while the hash commitment still binds the rotation to the owner. It also means a rotation cannot be authorized by an attacker who holds only old, broken keys.
 
-### 5.3 Revocation
+[KG-37] `recovery` is optional on a v1 binding, rotation or recovery record. When present it MUST be the SHA-256 multihash commitment defined in section 6 over the JCS bytes of the JSON array of recovery key strings, in order. Recovery authority is read from the immediately previous record only: if that record omits `recovery`, no recovery record may follow it. A producer that wants recovery authority to survive a rotation or recovery MUST repeat or replace the commitment on that record.
+
+### 5.3 Recovery
+
+Extra fields: `keys` (the recovery key set), `next` (commitment for the set after this one), and optionally `recovery` (a replacement recovery commitment).
+
+[KG-38] A recovery MUST have `seq` equal to the previous seq plus 1 and `prev` equal to the previous record id. Its `keys` commitment MUST equal the previous record's `recovery` commitment. The recovery key set MUST contain at least one QR key. The recovery MUST be signed by every key in its own `keys` and MUST carry a fresh `next` commitment. It MAY carry a replacement `recovery` commitment. After verification, the recovery key set is the current key set and later rotations follow the recovery record's `next` commitment.
+
+### 5.4 Revocation
 
 Extra fields: `keys`. No `next`.
 
 [KG-17] A revocation MUST be signed by every key in its `keys`, and `keys` MUST be either exactly the current key set, or a key set that satisfies the commitment check in section 5.2 against the previous record's `next`. After a revocation, a verifier MUST reject any further record for that identity and MUST fail any policy check that depends on it.
 
-DEFERRED (v0.2): recovery from loss of all keys, including the committed next keys. v0 has no recovery: losing the committed `next` key set means losing the ability to rotate. A second, offline recovery commitment is planned for v0.2.
-
-Note: in v0, every change to a key set (growing or shrinking) is a rotation.
+Note: ordinary changes to a key set (growing or shrinking) are rotations. Recovery is only for the committed recovery set.
 
 ## 6. Next-key commitment
 
-[KG-18] `next` is the multibase base64url (`u`) encoding of the SHA-256 multihash (`12 20` plus 32 bytes, multihash code from https://github.com/multiformats/multicodec/blob/master/table.csv where `sha2-256` is 0x12, status permanent) of the JCS bytes of the JSON array of key strings for the next set, in order.
+[KG-18] `next` and `recovery` are each the multibase base64url (`u`) encoding of the SHA-256 multihash (`12 20` plus 32 bytes, multihash code from https://github.com/multiformats/multicodec/blob/master/table.csv where `sha2-256` is 0x12, status permanent) of the JCS bytes of the JSON array of key strings for the next or recovery set, in order.
 
-[KG-19] A verifier MUST compare commitments in constant time or compare the decoded 34-byte multihashes exactly. It MUST reject multihash codes other than 0x12 with a 32-byte digest in v0 (KG_BAD_COMMITMENT).
+[KG-19] A verifier MUST compare commitments in constant time or compare the decoded 34-byte multihashes exactly. It MUST reject multihash codes other than 0x12 with a 32-byte digest in v0.2 (KG_BAD_COMMITMENT).
 
 [KG-20] Producers MUST NOT reveal or reuse the private keys of a committed next set before rotating to it. Producers SHOULD generate the next ML-DSA key and the next Ed25519 key together at record creation and keep them offline until needed.
 
-Note: v0 allows SHA-256 (`0x12`) only for `next` and record ids. Because commitments are multihash-encoded, hash agility is already supported at the wire level if a future version adds another hash. Grover's algorithm gives at most a quadratic speedup on preimage search, leaving ~128-bit post-quantum preimage security for SHA-256 (NIST SP 800-208).
+Note: v0.2 allows SHA-256 (`0x12`) only for `next`, `recovery`, and record ids. Because commitments are multihash-encoded, hash agility is already supported at the wire level if a future version adds another hash. Grover's algorithm gives at most a quadratic speedup on preimage search, leaving ~128-bit post-quantum preimage security for SHA-256 (NIST SP 800-208).
 
 ## 7. Log structure and chain rules
 
@@ -148,7 +157,7 @@ A fork is two different valid records with the same `did` and `seq`. Cryptograph
 Anchor options. The verifier receives anchor evidence from the caller. keygraft defines the format of a witness receipt only; the others are described so that adapters can be written.
 
 1. Witness receipt: an envelope `{"body": {"v": 0, "type": "receipt", "did": ..., "seq": ..., "id": <record id>, "witness": <key string>, "time": <integer>}, "sigs": [{"key": <witness key string>, "sig": <base64url signature>}]}` serialized with JCS and signed under the `keygraft/v0/receipt\n` domain. It follows the same strict parsing, JCS re-serialization, and length-cap rules as records. Witnesses that hold ML-DSA keys give receipts that survive an Ed25519 break. Verifiers configure the witness keys they trust and a threshold of them.
-2. Transparency log: an append-only Merkle log of record ids with signed tree heads. Not specified in v0.
+2. Transparency log: an append-only Merkle log of record ids with signed tree heads. Not specified in v0.2.
 3. Git ref in a Twigpine node: the record published as an append-only ref. Today a Twigpine ref update is signed with Ed25519, and nodes gossip them, so this is first-seen evidence that gets stronger as more independent nodes hold it, not evidence that survives a break by itself. The Twigpine PQ report suggests storing the binding on nodes and optionally in the DHT and notes it is only trustworthy if created while Ed25519 is unbroken.
 
 [KG-27] Receipts MUST be verified with the same hybrid and length rules as records. A receipt for a record id the verifier has not seen does not make that record valid.
@@ -173,11 +182,11 @@ Input: a list of envelopes, optional anchor evidence, verifier state (possibly e
 
 1. Reject if the list is empty or has more than 1024 records. Each envelope MUST be at most 96 KiB, checked before parsing.
 2. For each envelope in order, parse the JSON strictly (section 4). Reject unknown fields, duplicate keys and non-integer numbers.
-3. Check `v` equals 0, `type` is one of the three, `did` is a valid root DID, and all key and signature strings pass the caps in section 3. Run all length checks before any signature verification.
+3. Check `v` equals 0 or 1, `type` is one of the four, `did` is a valid root DID, and all key and signature strings pass the caps in section 3. Run all length checks before any signature verification.
 4. Re-serialize the body with JCS and require byte equality with the input body.
 5. Record 0 must be a binding. Check section 5.1: `seq` 0, `prev` null, `keys[0]` equals the key in `did`, at least one QR key, no duplicate keys, at most 8 keys.
 6. For each key in the current record's `keys`, find exactly one signature entry with that key. Reject if any key lacks a signature, if any signature has a key outside the set, or if any key appears twice. Verify each signature over domain plus JCS body using strict verification (Ed25519 per RFC 8032 with canonical S and small-order rejection, ML-DSA per FIPS 204). All MUST verify. One failure fails the record (KG_BAD_SIG).
-7. For each later record: check `seq` is previous plus 1 and `prev` equals the previous id. For a rotation, check the commitment of `keys` equals the previous `next` and the set has at least one QR key. For a revocation, check section 5.3.
+7. For each later record: check `seq` is previous plus 1 and `prev` equals the previous id. For a rotation, check the commitment of `keys` equals the previous `next` and the set has at least one QR key. For a recovery, check section 5.3. For a revocation, check section 5.4.
 8. Apply fork rules (section 8) against verifier state. Add each accepted record id to the state.
 9. After the last record, if it is a revocation, return status revoked. Otherwise return the final key set and the `next` commitment.
 10. Evaluate anchors: if the configuration requires anchors, check that receipts for the binding id (and for the latest record id) meet the witness threshold with times before the classical cutoff where the cutoff has passed. Set `anchored` accordingly.
@@ -227,7 +236,7 @@ A verifier returns exactly one of these, with no partial result.
 | KG_BAD_SIG | A required signature is missing, extra, duplicated, or fails verification. |
 | KG_NO_QR_KEY | A key set has no quantum-resistant key. |
 | KG_BAD_CHAIN | `seq` or `prev` is wrong, or a record is for another did. |
-| KG_BAD_COMMITMENT | Rotation keys do not match the previous `next`, or the multihash is malformed. |
+| KG_BAD_COMMITMENT | Rotation keys do not match the previous `next`, recovery keys do not match the previous `recovery`, or the multihash is malformed. |
 | KG_AFTER_REVOCATION | Record follows a revocation. |
 | KG_FORK | Two valid records with the same did and seq. |
 | KG_NOT_ANCHORED | Configuration requires anchors and they are missing or too late. |
@@ -236,7 +245,9 @@ A verifier returns exactly one of these, with no partial result.
 
 ## 12. Versioning and agility
 
-[KG-33] The `v` field is the spec version. A verifier MUST reject a version it does not implement. A v0 record is never reinterpreted under a later version.
+[KG-33] The `v` field is the record format version. A verifier MUST reject a version it does not implement. A v0 record is never reinterpreted under a later version. v0.2 verifiers MUST accept `v` 0 and `v` 1.
+
+[KG-39] A `recovery` field and every record of type `recovery` MUST use `v` 1. Other records MAY use `v` 0 or `v` 1. Records without recovery fields have identical chain semantics under both versions.
 
 [KG-34] New algorithms are added to the registry in section 3 without changing `v`, provided the record format does not change. A verifier that does not know the algorithm rejects with KG_UNKNOWN_ALG, which is the intended fail-closed behavior.
 
@@ -244,7 +255,7 @@ A verifier returns exactly one of these, with no partial result.
 
 [KG-36] Test vectors and the conformance checker are versioned with the spec. A vector for v0 MUST continue to pass under any implementation that claims v0.
 
-Note: v0 allows SHA-256 (`0x12`) only for `next` and record ids (see section 6).
+Note: v0.2 allows SHA-256 (`0x12`) only for `next`, `recovery`, and record ids (see section 6).
 
 ## 13. Security considerations and threat model
 
@@ -252,7 +263,7 @@ Attackers considered:
 
 1. Classical attacker (before any break). Can replay, reorder, truncate and tamper with records and logs. Defenses: hybrid signatures that must all verify, hash chain, domain separation, strict parsing, length caps. They cannot forge Ed25519 or ML-DSA signatures.
 2. Quantum attacker after a break of Ed25519 (day D). Can forge any Ed25519 signature, and so can compute the private key of any published Ed25519 key, including the old keys of a rotated identity and the next Ed25519 key once it has been revealed in a record. Cannot forge ML-DSA signatures or invert SHA-256. Defenses: pre-rotation commitment (they cannot satisfy a commitment they do not know a preimage for), required ML-DSA signature on every record. Not defended: seq 0 rival bindings with no anchors (section 8).
-3. Key compromise. If one private key in a set leaks, rotation requires the committed next set, so an attacker with the current keys cannot rotate away from the owner, but can sign artifacts as the current set until a rotation or revocation is seen. The owner rotates early. Verifiers that never see the rotation keep trusting the compromised set. OPEN: revocation distribution is not specified.
+3. Key compromise. If one private key in a set leaks, rotation requires the committed next set, so an attacker with the current keys cannot rotate away from the owner, but can sign artifacts as the current set until a rotation or revocation is seen. The owner rotates early. Verifiers that never see the rotation keep trusting the compromised set. OPEN: revocation distribution is not specified. A recovery key set is a second path to control the identity and MUST be protected at least as well as the committed next set; once used in a recovery record it is public and MUST NOT be committed again.
 4. Replay. A record replayed into another position fails the `seq` and `prev` checks. A record replayed for another did fails the `did` check. A signature replayed across record types fails domain separation. Old logs replayed to a verifier with no state look valid but old: that is a freshness problem (a verifier cannot prove it has the latest record), and only anchors or the caller's own state help.
 5. Downgrade. A body names the algorithm of every key and the set must hold a QR key, so stripping the ML-DSA key breaks the signature check. An attacker who convinces a verifier to run with `allow` that includes only classical algorithms defeats pqpolicy; configuration is trusted input.
 6. Signature stripping or substitution. Every key in the set must have exactly one signature and no extras, so a classical-only signature set fails.
@@ -275,9 +286,12 @@ Resolved for v0:
 5. Witness receipt format: same envelope/JCS/domain-separation structure as records (section 8).
 6. Hash algorithm: SHA-256 (`0x12`) only in v0, multihash-encoded for future agility (section 6).
 7. Foreign signers in `pqpolicy`: caller-verified `(signer_id, alg_id, is_qr)` input, distinct keys counted once (section 10).
-8. Naming: no `did:keygraft` method and no ML-DSA `did:key` string form in v0 (section 2).
+8. Naming: no `did:keygraft` method and no ML-DSA `did:key` string form in v0.2 (section 2).
 
-Deferred to v0.2+:
-1. Recovery from total key loss via an offline recovery commitment (section 5.3).
-2. Witness network operation, discovery, and external anchoring for pre-existing identities (section 8).
-3. Adding P-256 and secp256k1 to the algorithm registry (section 3).
+Resolved for v0.2:
+1. Recovery: a second offline commitment authorizes a `recovery` record; omission on the latest record removes recovery authority until a later rotation or recovery sets it again (section 5).
+2. Classical curves: P-256 and secp256k1 are MAY registry algorithms with compressed SEC1 public keys and fixed-width raw signatures (section 3).
+3. Compatibility: v0 records remain valid, while recovery fields and recovery records require `v` 1 (section 12).
+
+Deferred after v0.2:
+1. Witness network operation, discovery, and external anchoring for pre-existing identities (section 8).

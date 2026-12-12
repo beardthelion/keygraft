@@ -38,12 +38,14 @@ pub struct SigEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordBody {
     pub record_type: SignatureType,
+    pub version: u64,
     pub did: String,
     pub seq: u64,
     pub prev: Option<String>,
     pub created: u64,
     pub keys: Vec<String>,
     pub next: Option<String>,
+    pub recovery: Option<String>,
     pub canonical_bytes: Vec<u8>,
 }
 
@@ -150,10 +152,26 @@ pub fn build_record_body(
     keys: &[String],
     next: Option<&str>,
 ) -> Vec<u8> {
+    build_record_body_with_version(record_type, did, seq, prev, created, keys, next, None, 0)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_record_body_with_version(
+    record_type: SignatureType,
+    did: &str,
+    seq: u64,
+    prev: Option<&str>,
+    created: u64,
+    keys: &[String],
+    next: Option<&str>,
+    recovery: Option<&str>,
+    version: u64,
+) -> Vec<u8> {
     let type_tag = match record_type {
         SignatureType::Binding => "binding",
         SignatureType::Rotation => "rotation",
         SignatureType::Revocation => "revocation",
+        SignatureType::Recovery => "recovery",
         SignatureType::Receipt => "receipt",
     };
     let mut entries = vec![
@@ -183,9 +201,12 @@ pub fn build_record_body(
             span: 0..0,
         }),
     ));
+    if let Some(recovery) = recovery {
+        entries.push(string_entry("recovery", recovery));
+    }
     entries.push(integer_entry("seq", seq));
     entries.push(string_entry("type", type_tag));
-    entries.push(integer_entry("v", 0));
+    entries.push(integer_entry("v", version));
     jcs::serialize(&JsonValue::Object {
         entries,
         span: 0..0,
@@ -295,17 +316,42 @@ fn parse_record_body(body_value: &JsonValue, canonical_body: Vec<u8>) -> Result<
         "binding" => SignatureType::Binding,
         "rotation" => SignatureType::Rotation,
         "revocation" => SignatureType::Revocation,
+        "recovery" => SignatureType::Recovery,
         _ => return Err(Error::new(ErrorCode::BadEncoding, "unknown record type")),
     };
-    let mut allowed = vec!["v", "type", "did", "seq", "prev", "created", "keys"];
+    let mut required = vec!["v", "type", "did", "seq", "prev", "created", "keys"];
     if matches!(
         record_type,
-        SignatureType::Binding | SignatureType::Rotation
+        SignatureType::Binding | SignatureType::Rotation | SignatureType::Recovery
     ) {
-        allowed.push("next");
+        required.push("next");
     }
-    require_exact_fields(object_entries(body_value)?, &allowed)?;
-    expect_u64_field(body_value, "v", 0)?;
+    let optional = if matches!(
+        record_type,
+        SignatureType::Binding | SignatureType::Rotation | SignatureType::Recovery
+    ) {
+        &["recovery"][..]
+    } else {
+        &[][..]
+    };
+    require_object_fields(object_entries(body_value)?, &required, optional)?;
+    let version = expect_integer_field(body_value, "v")?;
+    if version > 1 {
+        return Err(Error::new(
+            ErrorCode::BadEncoding,
+            "unsupported value for field v",
+        ));
+    }
+    let recovery = body_value
+        .get("recovery")
+        .map(|_| expect_string_field(body_value, "recovery"))
+        .transpose()?;
+    if version == 0 && (record_type == SignatureType::Recovery || recovery.is_some()) {
+        return Err(Error::new(
+            ErrorCode::BadEncoding,
+            "recovery requires record version 1",
+        ));
+    }
     let did = expect_string_field(body_value, "did")?;
     let seq = expect_integer_field(body_value, "seq")?;
     let created = expect_integer_field(body_value, "created")?;
@@ -338,7 +384,7 @@ fn parse_record_body(body_value: &JsonValue, canonical_body: Vec<u8>) -> Result<
         );
     }
     let next = match record_type {
-        SignatureType::Binding | SignatureType::Rotation => {
+        SignatureType::Binding | SignatureType::Rotation | SignatureType::Recovery => {
             Some(expect_string_field(body_value, "next")?)
         }
         SignatureType::Revocation => None,
@@ -346,12 +392,14 @@ fn parse_record_body(body_value: &JsonValue, canonical_body: Vec<u8>) -> Result<
     };
     Ok(RecordBody {
         record_type,
+        version,
         did,
         seq,
         prev,
         created,
         keys,
         next,
+        recovery,
         canonical_bytes: canonical_body,
     })
 }
@@ -360,6 +408,40 @@ fn object_entries(value: &JsonValue) -> Result<&[(String, JsonValue)], Error> {
     value
         .as_object()
         .ok_or_else(|| Error::new(ErrorCode::BadEncoding, "expected a JSON object"))
+}
+
+fn require_object_fields(
+    entries: &[(String, JsonValue)],
+    required: &[&str],
+    optional: &[&str],
+) -> Result<(), Error> {
+    let present_optional = optional
+        .iter()
+        .filter(|name| entries.iter().any(|(present, _)| present == *name))
+        .count();
+    if entries.len() != required.len() + present_optional {
+        return Err(Error::new(
+            ErrorCode::BadEncoding,
+            "wrong object field count",
+        ));
+    }
+    for (name, _) in entries {
+        if !required.contains(&name.as_str()) && !optional.contains(&name.as_str()) {
+            return Err(Error::new(
+                ErrorCode::BadEncoding,
+                format!("unknown object field {name}"),
+            ));
+        }
+    }
+    for name in required {
+        if !entries.iter().any(|(present, _)| present == name) {
+            return Err(Error::new(
+                ErrorCode::BadEncoding,
+                format!("missing object field {name}"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn require_exact_fields(entries: &[(String, JsonValue)], allowed: &[&str]) -> Result<(), Error> {

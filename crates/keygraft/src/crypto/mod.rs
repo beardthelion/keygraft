@@ -12,6 +12,7 @@ pub enum SignatureType {
     Binding,
     Rotation,
     Revocation,
+    Recovery,
     Receipt,
 }
 
@@ -21,6 +22,7 @@ impl SignatureType {
             Self::Binding => b"keygraft/v0/binding\n",
             Self::Rotation => b"keygraft/v0/rotation\n",
             Self::Revocation => b"keygraft/v0/revocation\n",
+            Self::Recovery => b"keygraft/v0/recovery\n",
             Self::Receipt => b"keygraft/v0/receipt\n",
         }
     }

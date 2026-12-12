@@ -2,6 +2,8 @@
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { p256 } from "@noble/curves/nist.js";
+import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { ml_dsa44, ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 
 const MAX_ENVELOPE_BYTES = 96 * 1024;
@@ -9,7 +11,7 @@ const MAX_KEYS = 8;
 const MAX_RECORDS = 1024;
 const MAX_SAFE_INT = 9007199254740991;
 
-type AlgTag = "ed25519" | "ml-dsa-44" | "ml-dsa-65" | "ml-dsa-87";
+type AlgTag = "ed25519" | "p256" | "secp256k1" | "ml-dsa-44" | "ml-dsa-65" | "ml-dsa-87";
 
 interface AlgSpec {
   tag: AlgTag;
@@ -21,6 +23,8 @@ interface AlgSpec {
 
 const REGISTRY: Record<number, AlgSpec> = {
   0xed: { tag: "ed25519", code: 0xed, pkLen: 32, sigLen: 64, qr: false },
+  0x1200: { tag: "p256", code: 0x1200, pkLen: 33, sigLen: 64, qr: false },
+  0xe7: { tag: "secp256k1", code: 0xe7, pkLen: 33, sigLen: 64, qr: false },
   0x1210: { tag: "ml-dsa-44", code: 0x1210, pkLen: 1312, sigLen: 2420, qr: true },
   0x1211: { tag: "ml-dsa-65", code: 0x1211, pkLen: 1952, sigLen: 3309, qr: true },
   0x1212: { tag: "ml-dsa-87", code: 0x1212, pkLen: 2592, sigLen: 4627, qr: true },
@@ -239,6 +243,8 @@ function verifySig(alg: AlgSpec, pk: Uint8Array, msg: Uint8Array, sig: Uint8Arra
   let ok = false;
   try {
     if (alg.tag === "ed25519") ok = ed25519.verify(sig, msg, pk, { zip215: false });
+    else if (alg.tag === "p256") ok = p256.verify(sig, msg, pk, { lowS: false });
+    else if (alg.tag === "secp256k1") ok = secp256k1.verify(sig, msg, pk, { lowS: false });
     else if (alg.tag === "ml-dsa-44") ok = ml_dsa44.verify(sig, msg, pk);
     else if (alg.tag === "ml-dsa-65") ok = ml_dsa65.verify(sig, msg, pk);
     else if (alg.tag === "ml-dsa-87") ok = ml_dsa87.verify(sig, msg, pk);
@@ -312,9 +318,10 @@ function parseEnvelope(raw: string, disabled: Set<string>) {
   return { body, canonicalBody, sigs, id: sha256Multihash(Buffer.from(canonicalBody, "utf8")) };
 }
 
-function checkAllowedFields(obj: Record<string, unknown>, required: string[]) {
+function checkAllowedFields(obj: Record<string, unknown>, required: string[], optional: string[] = []) {
   const keys = Object.keys(obj);
-  if (keys.length !== required.length || !required.every((k) => k in obj)) {
+  const presentOptional = optional.filter((k) => k in obj).length;
+  if (keys.length !== required.length + presentOptional || !required.every((k) => k in obj) || !keys.every((k) => required.includes(k) || optional.includes(k))) {
     throw new KgError("KG_BAD_ENCODING", "unexpected or missing body fields");
   }
 }
@@ -372,6 +379,7 @@ function cmdVerify(args: string[]) {
   let cutoff: number | null = null;
   const witnesses = new Set<string>();
   let anchorThreshold = 0;
+  let maxRecordVersion = 1;
   const disabled = new Set<string>();
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -380,6 +388,7 @@ function cmdVerify(args: string[]) {
     else if (a === "--cutoff") cutoff = Number(args[++i]);
     else if (a === "--witness") witnesses.add(args[++i]);
     else if (a === "--anchor-threshold") anchorThreshold = Number(args[++i]);
+    else if (a === "--max-record-version") maxRecordVersion = Number(args[++i]);
     else if (a === "--disable-alg") disabled.add(args[++i]);
     else if (a === "--json") continue;
     else if (!logPath) logPath = a;
@@ -411,6 +420,7 @@ function cmdVerify(args: string[]) {
 
   let prevId: string | null = null;
   let prevNext: string | null = null;
+  let prevRecovery: string | null = null;
   let currentKeys: ParsedKey[] = [];
   let revoked = false;
   const pendingSeen: Array<{ seq: number; id: string }> = [];
@@ -418,23 +428,27 @@ function cmdVerify(args: string[]) {
   for (let idx = 0; idx < parsed.length; idx++) {
     const rec = parsed[idx];
     const b = rec.body;
-    if (b.v !== 0) throw new KgError("KG_BAD_ENCODING", "unsupported version");
+    if (typeof b.v !== "number" || b.v > 1 || b.v > maxRecordVersion) throw new KgError("KG_BAD_ENCODING", "unsupported version");
     if (b.did !== rootDid) throw new KgError("KG_BAD_CHAIN", "record for another did");
     if (revoked) throw new KgError("KG_AFTER_REVOCATION", "record after revocation");
     if (typeof b.seq !== "number" || typeof b.created !== "number") throw new KgError("KG_BAD_ENCODING", "bad seq/created");
 
     const typ = b.type;
-    if (typ !== "binding" && typ !== "rotation" && typ !== "revocation") {
+    if (typ !== "binding" && typ !== "rotation" && typ !== "revocation" && typ !== "recovery") {
       throw new KgError("KG_BAD_ENCODING", "unknown record type");
+    }
+    if ((typ === "recovery" || b.recovery !== undefined) && b.v !== 1) {
+      throw new KgError("KG_BAD_ENCODING", "recovery requires record version 1");
     }
 
     if (idx === 0) {
       if (typ !== "binding" || b.seq !== 0 || b.prev !== null) throw new KgError("KG_BAD_CHAIN", "first record must be binding");
-      checkAllowedFields(b, ["v", "type", "did", "seq", "prev", "created", "keys", "next"]);
+      checkAllowedFields(b, ["v", "type", "did", "seq", "prev", "created", "keys", "next"], ["recovery"]);
     } else {
       if (b.seq !== idx || b.prev !== prevId) throw new KgError("KG_BAD_CHAIN", "bad seq or prev");
       if (typ === "binding") throw new KgError("KG_BAD_CHAIN", "duplicate binding");
-      if (typ === "rotation") checkAllowedFields(b, ["v", "type", "did", "seq", "prev", "created", "keys", "next"]);
+      if (typ === "rotation") checkAllowedFields(b, ["v", "type", "did", "seq", "prev", "created", "keys", "next"], ["recovery"]);
+      if (typ === "recovery") checkAllowedFields(b, ["v", "type", "did", "seq", "prev", "created", "keys", "next"], ["recovery"]);
       if (typ === "revocation") checkAllowedFields(b, ["v", "type", "did", "seq", "prev", "created", "keys"]);
     }
 
@@ -458,17 +472,27 @@ function cmdVerify(args: string[]) {
       }
       if (!keys.some((k) => k.alg.qr)) throw new KgError("KG_NO_QR_KEY", "no QR key");
       prevNext = validateCommitmentFormat(b.next);
+      prevRecovery = b.recovery === undefined ? null : validateCommitmentFormat(b.recovery);
     } else if (typ === "rotation") {
       if (!keys.some((k) => k.alg.qr)) throw new KgError("KG_NO_QR_KEY", "no QR key");
       const computed = sha256Multihash(Buffer.from(canonicalizeJcs(b.keys), "utf8"));
       if (computed !== prevNext) throw new KgError("KG_BAD_COMMITMENT", "commitment mismatch");
       prevNext = validateCommitmentFormat(b.next);
+      prevRecovery = b.recovery === undefined ? null : validateCommitmentFormat(b.recovery);
+    } else if (typ === "recovery") {
+      if (!keys.some((k) => k.alg.qr)) throw new KgError("KG_NO_QR_KEY", "no QR key");
+      if (prevRecovery === null) throw new KgError("KG_BAD_COMMITMENT", "previous record has no recovery commitment");
+      const computed = sha256Multihash(Buffer.from(canonicalizeJcs(b.keys), "utf8"));
+      if (computed !== prevRecovery) throw new KgError("KG_BAD_COMMITMENT", "recovery commitment mismatch");
+      prevNext = validateCommitmentFormat(b.next);
+      prevRecovery = b.recovery === undefined ? null : validateCommitmentFormat(b.recovery);
     } else if (typ === "revocation") {
       const sameAsCurrent = keys.length === currentKeys.length && keys.every((k, j) => k.raw === currentKeys[j].raw);
       const matchesNext = sha256Multihash(Buffer.from(canonicalizeJcs(b.keys), "utf8")) === prevNext;
       if (!sameAsCurrent && !matchesNext) throw new KgError("KG_BAD_COMMITMENT", "revocation keys mismatch");
       revoked = true;
       prevNext = null;
+      prevRecovery = null;
     }
 
     // Verify 1-to-1 signatures

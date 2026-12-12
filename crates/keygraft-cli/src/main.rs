@@ -10,7 +10,8 @@ use keygraft::crypto::aws_lc::AwsLcBackend;
 use keygraft::crypto::{signing_bytes, CryptoBackend, SignatureType};
 use keygraft::keys::{PublicKey, RootDid};
 use keygraft::record::{
-    build_envelope, build_record_body, commitment_for_keys, Envelope, SigEntry,
+    build_envelope, build_record_body, build_record_body_with_version, commitment_for_keys,
+    Envelope, SigEntry,
 };
 use keygraft::registry::Algorithm;
 use keygraft::state::{InMemoryState, VerifierState};
@@ -41,6 +42,8 @@ enum Commands {
         #[arg(long)]
         next_keys: PathBuf,
         #[arg(long)]
+        recovery_keys: Option<PathBuf>,
+        #[arg(long)]
         json: bool,
     },
     Bind {
@@ -48,6 +51,8 @@ enum Commands {
         keys: PathBuf,
         #[arg(long)]
         next_keys: PathBuf,
+        #[arg(long)]
+        recovery_keys: Option<PathBuf>,
         #[arg(long)]
         log: PathBuf,
         #[arg(long)]
@@ -60,6 +65,22 @@ enum Commands {
         next_keys: PathBuf,
         #[arg(long)]
         replacement_next_keys: PathBuf,
+        #[arg(long)]
+        recovery_keys: Option<PathBuf>,
+        #[arg(long)]
+        log: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    Recover {
+        #[arg(long)]
+        keys: PathBuf,
+        #[arg(long)]
+        recovery_keys: PathBuf,
+        #[arg(long)]
+        replacement_next_keys: PathBuf,
+        #[arg(long)]
+        replacement_recovery_keys: Option<PathBuf>,
         #[arg(long)]
         log: PathBuf,
         #[arg(long)]
@@ -87,6 +108,8 @@ enum Commands {
         anchor_threshold: usize,
         #[arg(long, help = "Disable a registered algorithm while verifying")]
         disable_alg: Vec<String>,
+        #[arg(long, default_value_t = 1, hide = true)]
+        max_record_version: u64,
         #[arg(long)]
         json: bool,
     },
@@ -186,6 +209,7 @@ fn main() -> ExitCode {
         Commands::Init { json, .. }
         | Commands::Bind { json, .. }
         | Commands::Rotate { json, .. }
+        | Commands::Recover { json, .. }
         | Commands::Revoke { json, .. }
         | Commands::Verify { json, .. }
         | Commands::PolicyEval { json, .. } => *json,
@@ -232,21 +256,46 @@ fn run(cli: Cli) -> Result<String, CliFailure> {
         Commands::Init {
             keys,
             next_keys,
+            recovery_keys,
             json,
-        } => init(&keys, &next_keys, json),
+        } => init(&keys, &next_keys, recovery_keys.as_deref(), json),
         Commands::Bind {
             keys,
             next_keys,
+            recovery_keys,
             log,
             json,
-        } => bind(&keys, &next_keys, &log, json),
+        } => bind(&keys, &next_keys, recovery_keys.as_deref(), &log, json),
         Commands::Rotate {
             keys,
             next_keys,
             replacement_next_keys,
+            recovery_keys,
             log,
             json,
-        } => rotate(&keys, &next_keys, &replacement_next_keys, &log, json),
+        } => rotate(
+            &keys,
+            &next_keys,
+            &replacement_next_keys,
+            recovery_keys.as_deref(),
+            &log,
+            json,
+        ),
+        Commands::Recover {
+            keys,
+            recovery_keys,
+            replacement_next_keys,
+            replacement_recovery_keys,
+            log,
+            json,
+        } => recover(
+            &keys,
+            &recovery_keys,
+            &replacement_next_keys,
+            replacement_recovery_keys.as_deref(),
+            &log,
+            json,
+        ),
         Commands::Revoke { keys, log, json } => revoke(&keys, &log, json),
         Commands::Verify {
             log,
@@ -256,6 +305,7 @@ fn run(cli: Cli) -> Result<String, CliFailure> {
             witness,
             anchor_threshold,
             disable_alg,
+            max_record_version,
             json,
         } => verify_command(
             &log,
@@ -266,6 +316,7 @@ fn run(cli: Cli) -> Result<String, CliFailure> {
                 witnesses: witness,
                 anchor_threshold,
                 disabled_algorithm_tags: disable_alg,
+                max_record_version,
             },
             json,
         ),
@@ -345,7 +396,12 @@ fn backend() -> AwsLcBackend {
     AwsLcBackend
 }
 
-fn init(keys_path: &Path, next_keys_path: &Path, json_output: bool) -> Result<String, CliFailure> {
+fn init(
+    keys_path: &Path,
+    next_keys_path: &Path,
+    recovery_keys_path: Option<&Path>,
+    json_output: bool,
+) -> Result<String, CliFailure> {
     if keys_path.exists() {
         return Err(CliFailure::Usage(format!(
             "key file {} already exists",
@@ -375,6 +431,14 @@ fn init(keys_path: &Path, next_keys_path: &Path, json_output: bool) -> Result<St
     };
     write_private_keys(keys_path, &store)?;
     write_private_keys(next_keys_path, &next_store)?;
+    if let Some(recovery_keys_path) = recovery_keys_path {
+        let recovery_store = NextKeyStore {
+            v: 0,
+            did: did.as_str().to_owned(),
+            next: generate_pair(&backend)?,
+        };
+        write_private_keys(recovery_keys_path, &recovery_store)?;
+    }
     if json_output {
         Ok(json!({
             "valid": true,
@@ -388,9 +452,30 @@ fn init(keys_path: &Path, next_keys_path: &Path, json_output: bool) -> Result<St
     }
 }
 
+fn optional_recovery_commitment(
+    recovery_keys_path: Option<&Path>,
+    did: &str,
+) -> Result<Option<String>, CliFailure> {
+    let Some(path) = recovery_keys_path else {
+        return Ok(None);
+    };
+    let recovery_store = read_next_keys(path)?;
+    if recovery_store.did != did {
+        return Err(CliFailure::Usage(format!(
+            "recovery-key file {} is for a different DID",
+            path.display()
+        )));
+    }
+    let recovery_keys = public_pair_strings(&recovery_store.next)?;
+    Ok(Some(
+        commitment_for_keys(&recovery_keys).encoded().to_owned(),
+    ))
+}
+
 fn bind(
     keys_path: &Path,
     next_keys_path: &Path,
+    recovery_keys_path: Option<&Path>,
     log_path: &Path,
     json_output: bool,
 ) -> Result<String, CliFailure> {
@@ -407,7 +492,8 @@ fn bind(
     let next = public_pair_strings(&next_store.next)?;
     let keys = pair_strings(&current);
     let next_commitment = commitment_for_keys(&next).encoded().to_owned();
-    let body = build_record_body(
+    let recovery_commitment = optional_recovery_commitment(recovery_keys_path, &store.did)?;
+    let body = build_record_body_with_version(
         SignatureType::Binding,
         &store.did,
         0,
@@ -415,6 +501,8 @@ fn bind(
         unix_now(),
         &keys,
         Some(&next_commitment),
+        recovery_commitment.as_deref(),
+        u64::from(recovery_commitment.is_some()),
     );
     let envelope = sign_envelope(SignatureType::Binding, &body, &current)?;
     write_log(log_path, &[envelope])?;
@@ -430,6 +518,7 @@ fn rotate(
     keys_path: &Path,
     next_keys_path: &Path,
     replacement_next_keys_path: &Path,
+    recovery_keys_path: Option<&Path>,
     log_path: &Path,
     json_output: bool,
 ) -> Result<String, CliFailure> {
@@ -479,7 +568,9 @@ fn rotate(
 
     let fresh_next_keys = public_pair_strings(&replacement.next)?;
     let next_commitment = commitment_for_keys(&fresh_next_keys).encoded().to_owned();
-    let body = build_record_body(
+    let recovery_commitment = optional_recovery_commitment(recovery_keys_path, &store.did)?;
+    let version = u64::from(recovery_commitment.is_some() || last.body.version == 1);
+    let body = build_record_body_with_version(
         SignatureType::Rotation,
         &store.did,
         last.body.seq + 1,
@@ -487,6 +578,8 @@ fn rotate(
         unix_now(),
         &rotation_key_strings,
         Some(&next_commitment),
+        recovery_commitment.as_deref(),
+        version,
     );
     let envelope = sign_envelope(SignatureType::Rotation, &body, &rotation_keys)?;
     let mut log = existing;
@@ -498,6 +591,108 @@ fn rotate(
     mutation_success(
         json_output,
         format!("appended rotation to {}", log_path.display()),
+        &store.did,
+        log_path,
+    )
+}
+
+fn recover(
+    keys_path: &Path,
+    recovery_keys_path: &Path,
+    replacement_next_keys_path: &Path,
+    replacement_recovery_keys_path: Option<&Path>,
+    log_path: &Path,
+    json_output: bool,
+) -> Result<String, CliFailure> {
+    let mut store = read_keys(keys_path)?;
+    let recovery_store = read_next_keys(recovery_keys_path)?;
+    if store.did != recovery_store.did {
+        return Err(CliFailure::Usage(format!(
+            "recovery-key file {} is for a different DID",
+            recovery_keys_path.display()
+        )));
+    }
+    let existing = read_log(log_path)?;
+    verify_existing(&existing)?;
+    let last_bytes = existing
+        .last()
+        .ok_or_else(|| CliFailure::Usage("cannot recover an empty log".into()))?;
+    let last = Envelope::parse(last_bytes).map_err(CliFailure::keygraft)?;
+
+    let recovery_keys = material_pair(&recovery_store.next)?;
+    let recovery_key_strings = pair_strings(&recovery_keys);
+
+    let replacement = if replacement_next_keys_path.exists() {
+        let replacement = read_next_keys(replacement_next_keys_path)?;
+        require_same_did(&store, &replacement, replacement_next_keys_path)?;
+        replacement
+    } else {
+        let replacement = NextKeyStore {
+            v: 0,
+            did: store.did.clone(),
+            next: generate_pair(&backend())?,
+        };
+        write_private_keys(replacement_next_keys_path, &replacement)?;
+        replacement
+    };
+    let fresh_next_keys = public_pair_strings(&replacement.next)?;
+    let next_commitment = commitment_for_keys(&fresh_next_keys).encoded().to_owned();
+
+    let replacement_recovery_commitment = if let Some(path) = replacement_recovery_keys_path {
+        if path == recovery_keys_path {
+            return Err(CliFailure::Usage(
+                "replacement recovery keys must not reuse the revealed recovery key file".into(),
+            ));
+        }
+        let replacement_recovery = if path.exists() {
+            let replacement_recovery = read_next_keys(path)?;
+            require_same_did(&store, &replacement_recovery, path)?;
+            replacement_recovery
+        } else {
+            let replacement_recovery = NextKeyStore {
+                v: 0,
+                did: store.did.clone(),
+                next: generate_pair(&backend())?,
+            };
+            write_private_keys(path, &replacement_recovery)?;
+            replacement_recovery
+        };
+        if replacement_recovery.next == recovery_store.next {
+            return Err(CliFailure::Usage(
+                "replacement recovery keys must not reuse the revealed recovery keys".into(),
+            ));
+        }
+        let replacement_recovery_keys = public_pair_strings(&replacement_recovery.next)?;
+        Some(
+            commitment_for_keys(&replacement_recovery_keys)
+                .encoded()
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+
+    let body = build_record_body_with_version(
+        SignatureType::Recovery,
+        &store.did,
+        last.body.seq + 1,
+        Some(last.record_id().as_str()),
+        unix_now(),
+        &recovery_key_strings,
+        Some(&next_commitment),
+        replacement_recovery_commitment.as_deref(),
+        1,
+    );
+    let envelope = sign_envelope(SignatureType::Recovery, &body, &recovery_keys)?;
+    let mut log = existing;
+    log.push(envelope);
+    verify_existing(&log)?;
+    write_log(log_path, &log)?;
+    store.current = recovery_store.next.clone();
+    write_keys_update(keys_path, &store)?;
+    mutation_success(
+        json_output,
+        format!("appended recovery to {}", log_path.display()),
         &store.did,
         log_path,
     )
@@ -588,6 +783,7 @@ struct CliVerifierConfig {
     witnesses: Vec<String>,
     anchor_threshold: usize,
     disabled_algorithm_tags: Vec<String>,
+    max_record_version: u64,
 }
 
 fn verify_command(
@@ -602,6 +798,7 @@ fn verify_command(
         witnesses,
         anchor_threshold,
         disabled_algorithm_tags,
+        max_record_version,
     } = cli_config;
     let disabled_algorithms = disabled_algorithm_tags
         .iter()
@@ -621,6 +818,7 @@ fn verify_command(
         classical_cutoff: cutoff,
         trusted_witnesses: witnesses,
         anchor_threshold,
+        max_record_version,
     };
     let log_refs = log.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let receipt_refs = receipts.iter().map(Vec::as_slice).collect::<Vec<_>>();
