@@ -26,7 +26,7 @@ Each normative clause starts with an ID like [KG-12]. KG-1 through KG-36 are fro
 
 [KG-4] Implementations MUST NOT apply a single fixed maximum length to a did:key or key string. Caps are per key type (section 3). This corrects the pattern in `twigpine-core/src/did.rs:110` (a 64-character cap), which would reject every ML-DSA key.
 
-Note: v0.2 does not define a `did:key` string form for ML-DSA keys (tracked upstream in w3c-ccg/did-key-spec #74) and does not define a `did:keygraft` method. Keys inside records use the multibase base64url form in [KG-2].
+Note: `keygraft` does not define a `did:keygraft` method. Keys inside records use the `u` + unpadded base64url multibase form in [KG-2]. Upstream `w3c-ccg/did-key-spec` PR #78 (merged 2026-12-14, closing #74) adopted this exact `u` multibase encoding for ML-DSA-44/65/87 (`0x1210`–`0x1212`) with fragment `#vm` (`did:key:u...#vm`). Prefixing any ML-DSA key string from [KG-2] with `did:key:` therefore produces a valid W3C `did:key` (`did:key:ukC...`, `did:key:ukS...`, `did:key:uki...`). `did-key-spec` #78 covers minting new PQ `did:key`s, whereas `keygraft` covers migrating, rotating, and recovering existing classical `did:key:z...` identities under [KG-1].
 
 ## 3. Algorithm registry and length caps
 
@@ -47,7 +47,7 @@ Sizes for ML-DSA are the FIPS 204 parameter-set values: https://csrc.nist.gov/pu
 
 - Key string (`u` + base64url): Ed25519 47 chars, P-256 48, secp256k1 48, ML-DSA-44 1753, ML-DSA-65 2607, ML-DSA-87 3460.
 - Signature string (base64url, no multibase prefix): Ed25519 86 chars, P-256 86, secp256k1 86, ML-DSA-44 3227, ML-DSA-65 4412, ML-DSA-87 6170.
-- did:key method-specific id (base58btc multibase): at most 1 + ceil(1.38 * (varint length + key length)) characters, which is 48 for Ed25519.
+- did:key method-specific id (base58btc multibase for [KG-1] root DIDs): at most 1 + ceil(1.38 * (varint length + key length)) characters, which is 48 for Ed25519. (For `u` base64url `did:key` identifiers defined in `did-key-spec` #78, the `u` + base64url caps above apply.)
 
 [KG-7] A signature whose decoded length is not exactly the registry length MUST be rejected with KG_BAD_LENGTH. Verifiers MUST NOT accept truncated, padded or concatenated signatures.
 
@@ -286,7 +286,7 @@ Resolved for v0:
 5. Witness receipt format: same envelope/JCS/domain-separation structure as records (section 8).
 6. Hash algorithm: SHA-256 (`0x12`) only in v0, multihash-encoded for future agility (section 6).
 7. Foreign signers in `pqpolicy`: caller-verified `(signer_id, alg_id, is_qr)` input, distinct keys counted once (section 10).
-8. Naming: no `did:keygraft` method and no ML-DSA `did:key` string form in v0.2 (section 2).
+8. Naming: no `did:keygraft` method; record keys use [KG-2] (`u` + base64url), which matches the ML-DSA `did:key:u...#vm` encoding merged in `w3c-ccg/did-key-spec` #78 (section 2).
 
 Resolved for v0.2:
 1. Recovery: a second offline commitment authorizes a `recovery` record; omission on the latest record removes recovery authority until a later rotation or recovery sets it again (section 5).
@@ -295,3 +295,5 @@ Resolved for v0.2:
 
 Deferred after v0.2:
 1. Witness network operation, discovery, and external anchoring for pre-existing identities (section 8).
+2. Optional registry support for `SLH-DSA-SHA2-128s` (`0x1220`, added in `w3c-ccg/did-key-spec` #78) and helper conversion to/from `did:key:u...#vm` verification methods.
+3. Optional migration support for `P-256` and `secp256k1` `did:key:z...` root identifiers (currently [KG-1] restricts root DIDs to Ed25519).

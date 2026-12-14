@@ -14,7 +14,7 @@ keygraft is a small spec, a Rust crate and a checker for that statement and for 
 
 All of these were open on 2026-12-04.
 
-- w3c-ccg/did-key-spec #74, "did:key and post-quantum cryptography", open since 2026-04-14: https://github.com/w3c-ccg/did-key-spec/issues/74
+- w3c-ccg/did-key-spec #74, "did:key and post-quantum cryptography" (closed 2026-12-14 by PR #78): https://github.com/w3c-ccg/did-key-spec/issues/74. PR #78 added ML-DSA-44/65/87 (`0x1210`–`0x1212`) and SLH-DSA-SHA2-128s (`0x1220`) using `u` (base64url) + `#vm` (`did:key:u...#vm`), matching `keygraft`'s `[KG-2]` encoding byte-for-byte. That lets systems mint *new* PQ `did:key` identifiers, while leaving migration and rotation of *existing* classical `did:key:z...` identities to `keygraft`.
 - decentralized-identity/didwebvh #280, "Add PQC support for the auth proofs". A maintainer comment in the thread says the PQ signature on the log may not be needed if pre-rotation carries the PQ protection, and the thread leans toward ML-DSA-65 because phone makers are adding hardware support for -65 and -87: https://github.com/decentralized-identity/didwebvh/issues/280
 - libp2p/rust-libp2p #6462, "Implement Post-Quantum Identities (ML-DSA / RFC-0004)": https://github.com/libp2p/rust-libp2p/issues/6462
 - ipfs/kubo #11281, "Post-quantum key support in Kubo": https://github.com/ipfs/kubo/issues/11281
