@@ -61,7 +61,7 @@ keygraft-witness serve \
   --state "$TMP/witness-state.json"
 ```
 
-The state file is the witness's memory of what it has signed. If it is lost, or left out of `sign`, the witness cannot detect a fork of an earlier log. `serve` requires it. Only one witness process may use a state file at a time.
+The state file is the witness's memory of what it has signed. If it is lost, or left out of `sign`, the witness cannot detect a fork of an earlier log. `serve` requires it. A state file is locked while in use (`<state>.lock`), so a second witness process on the same machine refuses to start with it.
 
 Run the conformance checker against both `vectors/v0` and `vectors/v1` (Rust or TypeScript verifier):
 

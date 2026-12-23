@@ -346,3 +346,57 @@ fn replacing_state_follows_a_symlink_and_keeps_permissions() {
     let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 }
+
+/// Two processes that each load the state, check it and write it back can both
+/// sign first, on different branches.
+#[test]
+fn a_state_file_has_one_user_at_a_time() {
+    let dir = TempDir::new();
+    let (key, a, b) = witness_key_and_fork(&dir);
+    let (state, out_path) = (dir.path("state.json"), dir.path("out.json"));
+    let server = Server::start(&key, &state);
+    assert_eq!(server.receipt(&a), 200);
+
+    let mut same_file = vec![state.clone()];
+    #[cfg(unix)]
+    {
+        let link = dir.path("link.json");
+        std::os::unix::fs::symlink(&state, &link).unwrap();
+        same_file.push(link);
+    }
+    for path in &same_file {
+        let sign = witness(
+            &["sign"],
+            &[
+                ("--key", &key),
+                ("--log", &a),
+                ("--out", &out_path),
+                ("--state", path),
+            ],
+        );
+        let serve = witness(
+            &["serve", "--bind", "256.0.0.1:1"],
+            &[("--key", &key), ("--state", path)],
+        );
+        for out in [sign, serve] {
+            assert_eq!(out.status.code(), Some(2));
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("in use"), "{stderr}");
+        }
+    }
+    assert!(!out_path.exists());
+
+    // The lock ends with its process, even a killed one.
+    drop(server);
+    let out = witness(
+        &["sign"],
+        &[
+            ("--key", &key),
+            ("--log", &b),
+            ("--out", &out_path),
+            ("--state", &state),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("KG_FORK"));
+}

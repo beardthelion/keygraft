@@ -67,8 +67,7 @@ enum Command {
     Serve {
         #[arg(long)]
         key: PathBuf,
-        /// First-seen records, created if missing. Only one process may use the file
-        /// at a time.
+        /// First-seen records, created if missing. Locked while the server runs.
         #[arg(long)]
         state: PathBuf,
         #[arg(long, default_value = "127.0.0.1:8787")]
@@ -164,22 +163,68 @@ fn write_secret_file(path: &Path, content: &str) -> Result<(), String> {
         })
 }
 
+/// The file `path` names once symlinks are followed, whether or not it exists yet.
+fn resolve_file(path: &Path) -> std::io::Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let name = path.file_name().ok_or(e)?;
+            let parent = match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent,
+                _ => Path::new("."),
+            };
+            Ok(fs::canonicalize(parent)?.join(name))
+        }
+        resolved => resolved,
+    }
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Claim a state file until the returned handle is dropped or the process ends.
+/// Two processes working from the same history could sign different branches.
+/// The lock is on a separate file because replacing the state would drop it.
+fn lock_state(path: &Path) -> Result<fs::File, String> {
+    let lock_path = resolve_file(path)
+        .map(|target| with_suffix(&target, ".lock"))
+        .map_err(|e| format!("open state {}: {e}", path.display()))?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("open state lock {}: {e}", lock_path.display()))?;
+    // Named in full: newer Rust versions have a `File::try_lock` of their own.
+    match fs4::FileExt::try_lock(&file) {
+        Ok(()) => Ok(file),
+        Err(fs4::TryLockError::WouldBlock) => Err(format!(
+            "state {} is in use by another keygraft-witness process",
+            path.display()
+        )),
+        Err(fs4::TryLockError::Error(e)) => Err(format!("lock state {}: {e}", lock_path.display())),
+    }
+}
+
 /// Replace `path` in one step, so a crash leaves the old content or the new,
 /// never part of either.
 fn replace_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
-    // Replace the file a symlink points to, not the link.
-    let target = match fs::canonicalize(path) {
-        Ok(target) => target,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
-        Err(e) => return Err(e),
-    };
-    let mut temp = target.clone().into_os_string();
-    temp.push(format!(".tmp-{}", std::process::id()));
-    let temp = PathBuf::from(temp);
+    let target = resolve_file(path)?;
+    let temp = with_suffix(&target, &format!(".tmp-{}", std::process::id()));
     let written = (|| {
-        // Not `create_new`: a crash can leave this name behind, and a restarted
-        // container often gets the same process id.
-        let mut file = fs::File::create(&temp)?;
+        // A crash can leave this name behind, and a restarted container often gets
+        // the same process id. Remove it, then create: never open what is there,
+        // which could be a link to another file.
+        match fs::remove_file(&temp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
         if let Ok(existing) = fs::metadata(&target) {
             file.set_permissions(existing.permissions())?;
         }
@@ -193,11 +238,6 @@ fn replace_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
     }
     #[cfg(unix)]
     if let Some(parent) = target.parent() {
-        let parent = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
         fs::File::open(parent)?.sync_all()?;
     }
     Ok(())
@@ -519,6 +559,13 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            let _lock = match state.as_deref().map(lock_state).transpose() {
+                Ok(lock) => lock,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::from(2);
+                }
+            };
             if state.is_none() {
                 eprintln!(
                     "warning: no --state, so a fork of a log this witness signed before \
@@ -567,6 +614,13 @@ fn main() -> ExitCode {
         Command::Serve { key, state, bind } => {
             let witness = match load_witness_key(&key) {
                 Ok(k) => k,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let _lock = match lock_state(&state) {
+                Ok(lock) => lock,
                 Err(e) => {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -640,5 +694,27 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(1500));
         drop(reader);
         sender.join().unwrap();
+    }
+
+    /// The temporary name is predictable, so a file or link already there must be
+    /// removed, not written through.
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_temp_link_is_not_followed() {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("keygraft-witness-temp-link-{pid}"));
+        fs::create_dir_all(&dir).unwrap();
+        let (state, victim) = (dir.join("state"), dir.join("victim"));
+        let temp = dir.join(format!("state.tmp-{pid}"));
+        fs::write(&victim, "keep").unwrap();
+        std::os::unix::fs::symlink(&victim, &temp).unwrap();
+        replace_file(&state, b"new").unwrap();
+        assert_eq!(fs::read(&victim).unwrap(), b"keep");
+        assert!(!fs::symlink_metadata(&state).unwrap().is_symlink());
+
+        fs::write(&temp, "left by a crash").unwrap();
+        replace_file(&state, b"newer").unwrap();
+        assert_eq!(fs::read(&state).unwrap(), b"newer");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
