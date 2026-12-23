@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "keygraft"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
@@ -608,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "keygraft-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64",
  "bs58",
@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "keygraft-witness"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64",
  "clap",

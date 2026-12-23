@@ -441,6 +441,44 @@ fn forked_identity_rejects_branch_logs_after_fork() {
 }
 
 #[test]
+fn log_that_leaves_out_seen_records_is_stale() {
+    let (did, log, _) = lifecycle_log();
+    let refs = log.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let mut state = InMemoryState::new();
+    let mut check = |len: usize| {
+        verify_log(
+            &refs[..len],
+            &[],
+            Some(&mut state),
+            300,
+            &VerifierConfig::default(),
+            &backend(),
+        )
+        .map(|output| output.revoked())
+        .map_err(|error| error.code())
+    };
+    assert_eq!(check(1), Ok(false));
+    assert_eq!(check(log.len()), Ok(true));
+    for len in 1..log.len() {
+        assert_eq!(check(len), Err(ErrorCode::Stale));
+    }
+    assert_eq!(check(log.len()), Ok(true));
+    assert!(!state.is_forked(&did));
+}
+
+#[test]
+fn anchor_is_required_from_the_moment_of_the_cutoff() {
+    let (_, log, _) = lifecycle_log();
+    let config = VerifierConfig {
+        classical_cutoff: Some(300),
+        ..VerifierConfig::default()
+    };
+    let check = |now| verify_log(&[log[0].as_slice()], &[], None, now, &config, &backend());
+    assert!(!check(299).unwrap().anchored());
+    assert_eq!(check(300).unwrap_err().code(), ErrorCode::NotAnchored);
+}
+
+#[test]
 fn first_seen_state_is_not_anchor_evidence() {
     let k0 = keyset(60);
     let k1 = keyset(61);
@@ -484,6 +522,46 @@ fn witness_receipt_anchors_stateless_log_before_cutoff() {
     };
     let output = verify_bytes(&[binding_env], &[receipt], &config).unwrap();
     assert!(output.anchored());
+}
+
+#[test]
+fn later_records_can_be_witnessed_after_the_cutoff() {
+    let k0 = keyset(36);
+    let k1 = keyset(37);
+    let k2 = keyset(38);
+    let did = did_for_ed(&k0.ed);
+    let (body, binding_env) = binding(&k0, &k1.strings(), 10);
+    let binding_id = id_for_body(&body);
+    let (body, rotation_env) = rotation(&k1, &did, 1, &binding_id, &k2.strings(), 11);
+    let rotation_id = id_for_body(&body);
+    let witness = test_key(Algorithm::MlDsa65, 39);
+    let classical = test_key(Algorithm::Ed25519, 40);
+    let config = VerifierConfig {
+        classical_cutoff: Some(200),
+        trusted_witnesses: vec![
+            witness.public.multibase().to_owned(),
+            classical.public.multibase().to_owned(),
+        ],
+        anchor_threshold: 1,
+        max_record_version: 1,
+    };
+    let log = [binding_env, rotation_env];
+    let check = |receipts: &[Vec<u8>]| {
+        let log: Vec<_> = log.iter().map(Vec::as_slice).collect();
+        let receipts: Vec<_> = receipts.iter().map(Vec::as_slice).collect();
+        verify_log(&log, &receipts, None, 300, &config, &backend())
+            .map(|output| output.anchored())
+            .map_err(|error| error.code())
+    };
+    let binding_at = |time| receipt_envelope(&witness, &did, 0, &binding_id, time);
+    let late_rotation = receipt_envelope(&witness, &did, 1, &rotation_id, 250);
+    let classical_rotation = receipt_envelope(&classical, &did, 1, &rotation_id, 199);
+
+    assert_eq!(check(&[binding_at(199), late_rotation.clone()]), Ok(true));
+    let not_anchored = Err(ErrorCode::NotAnchored);
+    assert_eq!(check(&[binding_at(199)]), not_anchored);
+    assert_eq!(check(&[binding_at(200), late_rotation]), not_anchored);
+    assert_eq!(check(&[binding_at(199), classical_rotation]), not_anchored);
 }
 
 #[test]

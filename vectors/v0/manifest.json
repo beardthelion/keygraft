@@ -19,7 +19,8 @@
       "vectors": [
         "badkeylength-nonminimal-varint",
         "badkeylength-public-key",
-        "unknownalgorithm-key"
+        "unknownalgorithm-key",
+        "unknownalgorithm-varint-overflow"
       ]
     },
     "KG-4": {
@@ -62,7 +63,9 @@
         "badencoding-duplicate-key",
         "badencoding-float",
         "badencoding-unknown-field",
-        "valid-binding"
+        "valid-binding",
+        "badencoding-proto-field",
+        "badencoding-signed-unicode-escape"
       ]
     },
     "KG-10": {
@@ -193,7 +196,8 @@
       "vectors": [
         "notanchored-missing-witness",
         "notanchored-receipt-too-late",
-        "valid-witness-anchor"
+        "valid-witness-anchor",
+        "badencoding-receipt-time-string"
       ]
     },
     "KG-28": {

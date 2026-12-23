@@ -172,7 +172,7 @@ fn validate_manifest(manifest: &Manifest, vectors: &[Vector]) -> Result<(), Stri
     let clause_range = if manifest.version == 0 {
         1..=36
     } else {
-        37..=40
+        37..=43
     };
     let mut by_name = BTreeMap::new();
     for vector in vectors {

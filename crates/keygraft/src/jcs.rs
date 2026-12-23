@@ -349,6 +349,10 @@ impl<'a> Parser<'a> {
             .text
             .get(self.pos..end)
             .ok_or_else(|| bad("truncated Unicode escape"))?;
+        // from_str_radix would also accept a leading plus sign.
+        if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(bad("invalid hexadecimal Unicode escape"));
+        }
         let value = u16::from_str_radix(digits, 16)
             .map_err(|_| bad("invalid hexadecimal Unicode escape"))?;
         self.pos = end;

@@ -32,6 +32,38 @@
       "vectors": [
         "valid-p256-secp256k1-registry"
       ]
+    },
+    "KG-41": {
+      "coverage": "vector",
+      "vectors": [
+        "stale-before-revocation",
+        "stale-before-rotation",
+        "fork-shorter-rival",
+        "valid-longer-log"
+      ]
+    },
+    "KG-42": {
+      "coverage": "vector",
+      "vectors": [
+        "notanchored-classical-witness-after-cutoff",
+        "valid-classical-witness-before-cutoff",
+        "valid-qr-witness-after-cutoff",
+        "notanchored-receipt-wrong-seq",
+        "valid-bad-receipt-from-untrusted-witness",
+        "notanchored-latest-record",
+        "notanchored-receipt-wrong-did",
+        "valid-rotation-after-cutoff",
+        "valid-revocation-after-cutoff",
+        "notanchored-late-binding-receipt",
+        "notanchored-rotation-classical-witness-after-cutoff"
+      ]
+    },
+    "KG-43": {
+      "coverage": "vector",
+      "vectors": [
+        "notanchored-cutoff-without-threshold",
+        "valid-cutoff-without-threshold"
+      ]
     }
   }
 }

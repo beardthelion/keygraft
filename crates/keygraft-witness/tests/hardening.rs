@@ -234,6 +234,17 @@ fn serve_refuses_a_fork_even_after_a_restart() {
 }
 
 #[test]
+fn serve_refuses_a_log_that_leaves_out_a_signed_record() {
+    let dir = TempDir::new();
+    let (key, a, _) = witness_key_and_fork(&dir);
+    let server = Server::start(&key, &dir.path("state.json"));
+    assert_eq!(server.receipt(&a), 200);
+    assert_eq!(server.receipt(&dir.path("rotated.json")), 200);
+    assert_eq!(server.receipt(&a), 409);
+    assert_eq!(server.receipt(&dir.path("rotated.json")), 200);
+}
+
+#[test]
 fn concurrent_requests_never_sign_both_branches() {
     let dir = TempDir::new();
     let (key, a, b) = witness_key_and_fork(&dir);

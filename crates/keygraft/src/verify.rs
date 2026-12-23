@@ -183,24 +183,26 @@ pub fn verify_log(
     }
 
     let last = records.last().expect("nonempty log checked above");
-    let binding_id = records[0].envelope.record_id().as_str().to_owned();
-    let latest_id = last.envelope.record_id().as_str().to_owned();
-    let witness_anchored = evaluate_receipts(
+    // Accepted logs are whole, so knowing any later record means knowing the next one.
+    if state.as_deref().is_some_and(|state| {
+        state
+            .first_seen(root_did.as_str(), last.envelope.body.seq + 1)
+            .is_some()
+    }) {
+        return Err(Error::new(
+            ErrorCode::Stale,
+            "log ends before a record that was already accepted",
+        ));
+    }
+
+    let anchored = check_anchors(
         receipt_bytes,
-        &binding_id,
-        &latest_id,
-        &root_did,
+        &records[0].envelope,
+        &last.envelope,
         now,
         config,
         backend,
     )?;
-    let anchored = witness_anchored;
-    if config.anchor_threshold > 0 && !anchored {
-        return Err(Error::new(
-            ErrorCode::NotAnchored,
-            "required witness anchor evidence is missing or too late",
-        ));
-    }
 
     if let Some(state) = state {
         for ((did, seq), record_id) in pending_state.first_seen {
@@ -436,16 +438,22 @@ fn verify_record_signatures(
     Ok(())
 }
 
-fn evaluate_receipts(
+/// Returns whether trusted witnesses signed both the binding and the latest record.
+fn check_anchors(
     receipt_bytes: &[&[u8]],
-    binding_id: &str,
-    latest_id: &str,
-    root_did: &RootDid,
+    binding: &Envelope,
+    latest: &Envelope,
     now: u64,
     config: &VerifierConfig,
     backend: &dyn CryptoBackend,
 ) -> Result<bool, Error> {
-    if config.anchor_threshold == 0 {
+    let passed_cutoff = config.classical_cutoff.filter(|cutoff| now >= *cutoff);
+    // Past the cutoff the binding's Ed25519 signature proves nothing by itself.
+    let binding_threshold = match passed_cutoff {
+        Some(_) => config.anchor_threshold.max(1),
+        None => config.anchor_threshold,
+    };
+    if binding_threshold == 0 {
         return Ok(false);
     }
     let mut trusted = HashSet::new();
@@ -454,24 +462,30 @@ fn evaluate_receipts(
         trusted.insert(key.multibase().to_owned());
     }
 
-    let target_ids: HashSet<&str> = [binding_id, latest_id].into_iter().collect();
-    let mut anchored_by_target: HashMap<&str, HashSet<String>> =
-        target_ids.iter().map(|id| (*id, HashSet::new())).collect();
-
+    let mut binding_witnesses = HashSet::new();
+    let mut latest_witnesses = HashSet::new();
     for bytes in receipt_bytes {
         let receipt = WitnessReceipt::parse(bytes)?;
-        if receipt.did != root_did.as_str() || !target_ids.contains(receipt.id.as_str()) {
+        let is_for = |record: &Envelope| {
+            receipt.did == record.body.did
+                && receipt.seq == record.body.seq
+                && receipt.id == record.record_id().as_str()
+        };
+        if !is_for(binding) && !is_for(latest) {
             continue;
         }
         if receipt.witness != receipt.sig.key || !trusted.contains(&receipt.witness) {
             continue;
         }
-        if let Some(cutoff) = config.classical_cutoff {
-            if now >= cutoff && receipt.time >= cutoff {
-                continue;
-            }
-        }
         let witness_key = PublicKey::parse(&receipt.witness)?;
+        // A receipt from a classical key could have been forged and backdated. Only the binding
+        // needs an early one: later records are protected by the commitment and QR signatures.
+        if passed_cutoff.is_some_and(|cutoff| {
+            !witness_key.algorithm().is_quantum_resistant()
+                || (is_for(binding) && receipt.time >= cutoff)
+        }) {
+            continue;
+        }
         ensure_supported(backend, &witness_key)?;
         let signature = SignatureBytes::parse(witness_key.algorithm(), &receipt.sig.sig)?;
         let message = signing_bytes(SignatureType::Receipt, &receipt.canonical_body);
@@ -481,13 +495,21 @@ fn evaluate_receipts(
                 "witness receipt signature is invalid",
             ));
         }
-        anchored_by_target
-            .get_mut(receipt.id.as_str())
-            .expect("target id checked above")
-            .insert(receipt.witness.clone());
+        if is_for(binding) {
+            binding_witnesses.insert(receipt.witness.clone());
+        }
+        if is_for(latest) {
+            latest_witnesses.insert(receipt.witness.clone());
+        }
     }
 
-    Ok(anchored_by_target
-        .values()
-        .all(|witnesses| witnesses.len() >= config.anchor_threshold))
+    if binding_witnesses.len() < binding_threshold
+        || latest_witnesses.len() < config.anchor_threshold
+    {
+        return Err(Error::new(
+            ErrorCode::NotAnchored,
+            "required witness anchor evidence is missing or too late",
+        ));
+    }
+    Ok(!latest_witnesses.is_empty())
 }

@@ -470,7 +470,10 @@ fn handle_http_connection(mut stream: TcpStream, witness: &WitnessKey, state: &M
                     let _ = write_http(&mut stream, 200, &resp);
                 }
                 Err((code, message)) => {
-                    let status = if code == "KG_FORK" { 409 } else { 400 };
+                    let status = match code.as_str() {
+                        "KG_FORK" | "KG_STALE" => 409,
+                        _ => 400,
+                    };
                     let resp =
                         serde_json::json!({ "error_code": code, "message": message }).to_string();
                     let _ = write_http(&mut stream, status, &resp);

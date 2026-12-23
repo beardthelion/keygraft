@@ -1,8 +1,8 @@
-# keygraft spec, draft v0.2
+# keygraft spec, draft v0.3
 
-Date: 2026-12-11. Status: draft v0.2. v0 records remain valid; v1 records add optional offline recovery commitments. Deferred items are marked DEFERRED.
+Date: 2026-12-23. Status: draft v0.3. v0 and v1 records remain valid, and the record format has not changed. v0.3 adds verifier rules for outdated logs and for the classical cutoff. Deferred items are marked DEFERRED.
 
-Each normative clause starts with an ID like [KG-12]. KG-1 through KG-36 are frozen from v0. KG-37 through KG-40 are appended by v0.2 and keep those numbers wherever they appear in the document. The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174.
+Each normative clause starts with an ID like [KG-12]. KG-1 through KG-36 are frozen from v0. KG-37 through KG-40 are appended by v0.2, and KG-41 through KG-43 by v0.3. They keep those numbers wherever they appear in the document. The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174.
 
 ## 1. Terminology
 
@@ -152,6 +152,8 @@ A fork is two different valid records with the same `did` and `seq`. Cryptograph
 
 [KG-25] For a forked identity, a verifier MUST NOT accept new artifacts under keys that exist only on one branch after the fork point, unless an operator-supplied policy names the branch to follow. It MAY keep accepting artifacts valid under the last state both branches share.
 
+[KG-41] A verifier that keeps state MUST reject a valid log that ends before the highest `seq` it has accepted for that did, with KG_STALE. Otherwise anyone could hide a rotation or a revocation by presenting an older copy of the log. It MUST check for a fork first, so that a shorter rival log is reported as KG_FORK. A stale log MUST NOT change the stored state.
+
 [KG-26] A stateless verifier cannot detect forks. Its result MUST say `anchored: false` and MUST NOT present the log as final.
 
 Anchor options. The verifier receives anchor evidence from the caller. keygraft defines the format of a witness receipt only; the others are described so that adapters can be written.
@@ -161,6 +163,10 @@ Anchor options. The verifier receives anchor evidence from the caller. keygraft 
 3. Git ref in a Twigpine node: the record published as an append-only ref. Today a Twigpine ref update is signed with Ed25519, and nodes gossip them, so this is first-seen evidence that gets stronger as more independent nodes hold it, not evidence that survives a break by itself. The Twigpine PQ report suggests storing the binding on nodes and optionally in the DHT and notes it is only trustworthy if created while Ed25519 is unbroken.
 
 [KG-27] Receipts MUST be verified with the same hybrid and length rules as records. A receipt for a record id the verifier has not seen does not make that record valid.
+
+[KG-42] A receipt counts for a record only if its `did`, `seq` and `id` all match that record, its `witness` is a trusted key and is the key that signed it. Once the classical cutoff has passed, it counts only if its witness key is QR, because whoever breaks a classical witness key can forge a receipt with any date. A receipt for the binding MUST then also have a `time` before the cutoff. A receipt for a later record has no such limit: forging that record would take an ML-DSA forgery and, for a rotation or recovery, a preimage of a commitment. Limiting its date would reject every rotation and revocation made after the cutoff, while still accepting the log with that record left out. A well-formed receipt that does not count MUST be ignored, not treated as an error.
+
+[KG-43] Once the classical cutoff has passed, a verifier MUST require at least one receipt that counts for the binding, even if its configured threshold is 0. Without one it MUST fail with KG_NOT_ANCHORED.
 
 ### The forged rival log after a break
 
@@ -187,9 +193,9 @@ Input: a list of envelopes, optional anchor evidence, verifier state (possibly e
 5. Record 0 must be a binding. Check section 5.1: `seq` 0, `prev` null, `keys[0]` equals the key in `did`, at least one QR key, no duplicate keys, at most 8 keys.
 6. For each key in the current record's `keys`, find exactly one signature entry with that key. Reject if any key lacks a signature, if any signature has a key outside the set, or if any key appears twice. Verify each signature over domain plus JCS body using strict verification (Ed25519 per RFC 8032 with canonical S and small-order rejection, ML-DSA per FIPS 204). All MUST verify. One failure fails the record (KG_BAD_SIG).
 7. For each later record: check `seq` is previous plus 1 and `prev` equals the previous id. For a rotation, check the commitment of `keys` equals the previous `next` and the set has at least one QR key. For a recovery, check section 5.3. For a revocation, check section 5.4.
-8. Apply fork rules (section 8) against verifier state. Add each accepted record id to the state.
+8. Apply the fork rules, then the stale-log rule [KG-41], against verifier state (section 8).
 9. After the last record, if it is a revocation, return status revoked. Otherwise return the final key set and the `next` commitment.
-10. Evaluate anchors: if the configuration requires anchors, check that receipts for the binding id (and for the latest record id) meet the witness threshold with times before the classical cutoff where the cutoff has passed. Set `anchored` accordingly.
+10. Evaluate anchors: if the configuration requires anchors, check that receipts for the binding id (and for the latest record id) meet the witness threshold as limited by [KG-42]. If the classical cutoff has passed, also apply [KG-43]. Set `anchored` if receipts that count cover both records. Then add each accepted record id to the state.
 11. Never return a partial result. Any error aborts verification with one error code.
 
 Verifiers MUST NOT cache a positive result across a change to their configuration or state.
@@ -239,7 +245,8 @@ A verifier returns exactly one of these, with no partial result.
 | KG_BAD_COMMITMENT | Rotation keys do not match the previous `next`, recovery keys do not match the previous `recovery`, or the multihash is malformed. |
 | KG_AFTER_REVOCATION | Record follows a revocation. |
 | KG_FORK | Two valid records with the same did and seq. |
-| KG_NOT_ANCHORED | Configuration requires anchors and they are missing or too late. |
+| KG_STALE | The log ends before a record the verifier has already accepted. |
+| KG_NOT_ANCHORED | The configuration or a passed classical cutoff requires anchors, and they are missing or do not count. |
 | KG_POLICY_INVALID | Policy parameters are invalid. |
 | KG_POLICY_UNMET | Policy is valid and not satisfied. |
 
@@ -261,7 +268,7 @@ Note: v0.2 allows SHA-256 (`0x12`) only for `next`, `recovery`, and record ids (
 
 Attackers considered:
 
-1. Classical attacker (before any break). Can replay, reorder, truncate and tamper with records and logs. Defenses: hybrid signatures that must all verify, hash chain, domain separation, strict parsing, length caps. They cannot forge Ed25519 or ML-DSA signatures.
+1. Classical attacker (before any break). Can replay, reorder, truncate and tamper with records and logs. Defenses: hybrid signatures that must all verify, hash chain, domain separation, strict parsing, length caps, and rejection of outdated logs by verifiers that keep state. They cannot forge Ed25519 or ML-DSA signatures.
 2. Quantum attacker after a break of Ed25519 (day D). Can forge any Ed25519 signature, and so can compute the private key of any published Ed25519 key, including the old keys of a rotated identity and the next Ed25519 key once it has been revealed in a record. Cannot forge ML-DSA signatures or invert SHA-256. Defenses: pre-rotation commitment (they cannot satisfy a commitment they do not know a preimage for), required ML-DSA signature on every record. Not defended: seq 0 rival bindings with no anchors (section 8).
 3. Key compromise. If one private key in a set leaks, rotation requires the committed next set, so an attacker with the current keys cannot rotate away from the owner, but can sign artifacts as the current set until a rotation or revocation is seen. The owner rotates early. Verifiers that never see the rotation keep trusting the compromised set. OPEN: revocation distribution is not specified. A recovery key set is a second path to control the identity and MUST be protected at least as well as the committed next set; once used in a recovery record it is public and MUST NOT be committed again.
 4. Replay. A record replayed into another position fails the `seq` and `prev` checks. A record replayed for another did fails the `did` check. A signature replayed across record types fails domain separation. Old logs replayed to a verifier with no state look valid but old: that is a freshness problem (a verifier cannot prove it has the latest record), and only anchors or the caller's own state help.
@@ -293,7 +300,11 @@ Resolved for v0.2:
 2. Classical curves: P-256 and secp256k1 are MAY registry algorithms with compressed SEC1 public keys and fixed-width raw signatures (section 3).
 3. Compatibility: v0 records remain valid, while recovery fields and recovery records require `v` 1 (section 12).
 
-Deferred after v0.2:
+Resolved for v0.3:
+1. Outdated logs: a verifier with state rejects a log that leaves out records it has accepted (section 8).
+2. Classical cutoff: once passed, the binding always needs an anchor dated before it, and only QR witnesses count (section 8).
+
+Deferred after v0.3:
 1. Witness network operation, discovery, and external anchoring for pre-existing identities (section 8).
 2. Optional registry support for `SLH-DSA-SHA2-128s` (`0x1220`, added in `w3c-ccg/did-key-spec` #78) and helper conversion to/from `did:key:u...#vm` verification methods.
 3. Optional migration support for `P-256` and `secp256k1` `did:key:z...` root identifiers (currently [KG-1] restricts root DIDs to Ed25519).
