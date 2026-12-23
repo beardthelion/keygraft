@@ -48,3 +48,14 @@ jobs:
         run: |
           cargo run -p keygraft-check -- --bin implementations/ts/keygraft-ts.ts --vectors vectors/v0
           cargo run -p keygraft-check -- --bin implementations/ts/keygraft-ts.ts --vectors vectors/v1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build and test the npm package (Node 20, then Bun)
+        run: |
+          bun run build
+          node --test test/*.test.mjs
+          bun test
+        working-directory: implementations/ts
