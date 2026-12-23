@@ -1,6 +1,6 @@
 {
   "name": "keygraft",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Verify post-quantum did:key identity logs: key binding, rotation, recovery and revocation",
   "keywords": ["did", "did-key", "post-quantum", "ml-dsa", "identity", "key-rotation"],
   "license": "Apache-2.0 OR MIT",

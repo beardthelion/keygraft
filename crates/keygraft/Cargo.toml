@@ -1,6 +1,6 @@
 [package]
 name = "keygraft"
-version = "0.2.0"
+version = "0.3.0"
 description = "Post-quantum did:key binding and pre-rotation log verifier"
 edition.workspace = true
 rust-version.workspace = true

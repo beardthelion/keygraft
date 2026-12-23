@@ -1,6 +1,6 @@
 [package]
 name = "keygraft-cli"
-version = "0.2.1"
+version = "0.3.0"
 description = "CLI for keygraft post-quantum did:key binding, pre-rotation, recovery, and verification"
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-keygraft = { version = "0.2.0", path = "../keygraft" }
+keygraft = { version = "0.3.0", path = "../keygraft" }
 pqpolicy = { version = "0.2.0", path = "../pqpolicy" }
 clap = { version = "4.5.53", features = ["derive"] }
 serde = { version = "1.0.228", features = ["derive"] }
