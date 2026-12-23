@@ -17,8 +17,8 @@ export interface VerifyOptions {
   anchorThreshold?: number;
   /**
    * When classical signatures stop counting, in Unix seconds. Once it has passed, the first record
-   * needs at least one receipt from a trusted witness, and a receipt only counts if it is dated
-   * before the cutoff and signed with a quantum-resistant key.
+   * needs at least one receipt from a trusted witness, dated before the cutoff. Receipts for any
+   * record then only count if the witness has a quantum-resistant key.
    */
   classicalCutoff?: number | null;
   /** The current time in Unix seconds. Defaults to the system clock. */
@@ -164,8 +164,12 @@ function checkAnchors(first: LogRecord, latest: LogRecord, options: Checked): bo
     // Anyone can write a receipt, so ones that do not count are skipped, not errors.
     if (!record || receipt.did !== first.did) continue;
     if (receipt.witness !== receipt.signature.key || !trusted.has(receipt.witness)) continue;
-    // A receipt from a classical key could have been forged and backdated.
-    if (cutoff !== null && (receipt.time >= cutoff || !parsePublicKey(receipt.witness).quantumResistant)) continue;
+    // A receipt from a classical key could have been forged and backdated. Only the first record
+    // needs an early one: later records are protected by the commitment and QR signatures.
+    if (cutoff !== null) {
+      if (!parsePublicKey(receipt.witness).quantumResistant) continue;
+      if (record === first && receipt.time >= cutoff) continue;
+    }
     const key = supportedKey(receipt.witness, options.disabled);
     verifySignature(key, receipt.message, decodeSignature(key.algorithm, receipt.signature.sig));
     seen.get(record)!.add(receipt.witness);

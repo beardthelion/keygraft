@@ -164,7 +164,7 @@ Anchor options. The verifier receives anchor evidence from the caller. keygraft 
 
 [KG-27] Receipts MUST be verified with the same hybrid and length rules as records. A receipt for a record id the verifier has not seen does not make that record valid.
 
-[KG-42] A receipt counts for a record only if its `did`, `seq` and `id` all match that record, its `witness` is a trusted key and is the key that signed it. Once the classical cutoff has passed, it counts only if its `time` is before the cutoff and its witness key is QR, because whoever breaks a classical witness key can forge a receipt with any date. A well-formed receipt that does not count MUST be ignored, not treated as an error.
+[KG-42] A receipt counts for a record only if its `did`, `seq` and `id` all match that record, its `witness` is a trusted key and is the key that signed it. Once the classical cutoff has passed, it counts only if its witness key is QR, because whoever breaks a classical witness key can forge a receipt with any date. A receipt for the binding MUST then also have a `time` before the cutoff. A receipt for a later record has no such limit: forging that record would take an ML-DSA forgery and, for a rotation or recovery, a preimage of a commitment. Limiting its date would reject every rotation and revocation made after the cutoff, while still accepting the log with that record left out. A well-formed receipt that does not count MUST be ignored, not treated as an error.
 
 [KG-43] Once the classical cutoff has passed, a verifier MUST require at least one receipt that counts for the binding, even if its configured threshold is 0. Without one it MUST fail with KG_NOT_ANCHORED.
 
@@ -302,7 +302,7 @@ Resolved for v0.2:
 
 Resolved for v0.3:
 1. Outdated logs: a verifier with state rejects a log that leaves out records it has accepted (section 8).
-2. Classical cutoff: once passed, an anchor is always required, and only QR witnesses count (section 8).
+2. Classical cutoff: once passed, the binding always needs an anchor dated before it, and only QR witnesses count (section 8).
 
 Deferred after v0.3:
 1. Witness network operation, discovery, and external anchoring for pre-existing identities (section 8).

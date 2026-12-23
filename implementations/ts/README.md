@@ -54,7 +54,7 @@ verifyLog(log, state, {
 });
 ```
 
-After `classicalCutoff`, an identity needs at least one receipt for its first record, even without `anchorThreshold`. Only receipts dated before the cutoff count, and only from witnesses with a quantum-resistant key.
+After `classicalCutoff`, an identity needs at least one receipt for its first record, even without `anchorThreshold`. That receipt must be dated before the cutoff. Receipts for later records can have any date, so an identity can still change or revoke its keys. Only witnesses with a quantum-resistant key count.
 
 All times are Unix seconds, not milliseconds. The other options are `now`, `disabledAlgorithms` and `maxRecordVersion`.
 

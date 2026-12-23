@@ -153,6 +153,21 @@ test("a passed cutoff needs a quantum-resistant receipt for the first record", (
   assert.equal(verifyLog([b], null, { ...trusting, anchorThreshold: 1, now: 49 }).anchored, true);
 });
 
+test("records after the first can be witnessed after the cutoff", () => {
+  const classical = f.edKey(7);
+  const options = { ...anchor, witnesses: [witness.id, classical.id], classicalCutoff: 50, now: 100 };
+  const early = f.receipt(b, witness, 49);
+  for (const next of [f.rotation(b), f.revocation(b)]) {
+    const late = f.receipt(next, witness, 60);
+    assert.equal(verifyLog([b, next], null, { ...options, receipts: [early, late] }).anchored, true);
+    assert.equal(verifyLog([b, next], null, { ...options, anchorThreshold: 0, receipts: [early, late] }).anchored, true);
+    rejects("KG_NOT_ANCHORED", [b, next], null, { ...options, receipts: [early] });
+    rejects("KG_NOT_ANCHORED", [b, next], null, { ...options, receipts: [f.receipt(b, witness, 50), late] });
+    rejects("KG_NOT_ANCHORED", [b, next], null, { ...options, receipts: [early, f.receipt(next, classical, 49)] });
+  }
+  rejects("KG_NOT_ANCHORED", [b], null, { ...options, receipts: [f.receipt(b, witness, 50)] });
+});
+
 test("a rejected log leaves the state unchanged", () => {
   const state = new VerifierState();
   rejects("KG_BAD_CHAIN", [b, f.rotation(b, { seq: 2 })], state);

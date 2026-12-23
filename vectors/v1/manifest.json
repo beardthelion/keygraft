@@ -51,7 +51,11 @@
         "notanchored-receipt-wrong-seq",
         "valid-bad-receipt-from-untrusted-witness",
         "notanchored-latest-record",
-        "notanchored-receipt-wrong-did"
+        "notanchored-receipt-wrong-did",
+        "valid-rotation-after-cutoff",
+        "valid-revocation-after-cutoff",
+        "notanchored-late-binding-receipt",
+        "notanchored-rotation-classical-witness-after-cutoff"
       ]
     },
     "KG-43": {

@@ -478,9 +478,11 @@ fn check_anchors(
             continue;
         }
         let witness_key = PublicKey::parse(&receipt.witness)?;
-        // A receipt from a classical key could have been forged and backdated.
+        // A receipt from a classical key could have been forged and backdated. Only the binding
+        // needs an early one: later records are protected by the commitment and QR signatures.
         if passed_cutoff.is_some_and(|cutoff| {
-            receipt.time >= cutoff || !witness_key.algorithm().is_quantum_resistant()
+            !witness_key.algorithm().is_quantum_resistant()
+                || (is_for(binding) && receipt.time >= cutoff)
         }) {
             continue;
         }

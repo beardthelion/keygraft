@@ -14,7 +14,7 @@ function outcome(fn) {
   }
 }
 
-for (const [version, count] of [[0, 47], [1, 22]]) {
+for (const [version, count] of [[0, 47], [1, 26]]) {
   const root = new URL(`../../../vectors/v${version}/`, import.meta.url);
   const vectors = ["positive", "negative"].flatMap((dir) =>
     readdirSync(new URL(`${dir}/`, root)).filter((name) => name.endsWith(".json"))
