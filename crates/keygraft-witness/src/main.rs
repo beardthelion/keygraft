@@ -6,7 +6,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -21,6 +22,11 @@ use keygraft::verify::{verify_log, VerifierConfig};
 use serde::{Deserialize, Serialize};
 
 const MAX_HTTP_BODY: usize = 10 * 1024 * 1024;
+const MAX_HTTP_HEAD: u64 = 16 * 1024;
+/// Time a client has to send its whole request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// Connections served at once.
+const WORKERS: usize = 64;
 
 #[derive(Parser)]
 #[command(
@@ -49,6 +55,7 @@ enum Command {
         log: PathBuf,
         #[arg(long)]
         out: PathBuf,
+        /// First-seen records. Without it, a fork of an earlier log is not detected.
         #[arg(long)]
         state: Option<PathBuf>,
         #[arg(long)]
@@ -60,8 +67,10 @@ enum Command {
     Serve {
         #[arg(long)]
         key: PathBuf,
+        /// First-seen records, created if missing. Only one process may use the file
+        /// at a time.
         #[arg(long)]
-        state: Option<PathBuf>,
+        state: PathBuf,
         #[arg(long, default_value = "127.0.0.1:8787")]
         bind: String,
     },
@@ -96,7 +105,7 @@ impl StoredState {
     fn save(&self, path: &Path) -> Result<(), String> {
         let data =
             serde_json::to_string_pretty(self).map_err(|e| format!("serialize state: {e}"))?;
-        fs::write(path, data).map_err(|e| format!("write state: {e}"))
+        replace_file(path, data.as_bytes()).map_err(|e| format!("write state: {e}"))
     }
 
     fn to_memory(&self) -> InMemoryState {
@@ -131,13 +140,65 @@ fn load_witness_key(path: &Path) -> Result<WitnessKey, String> {
     })
 }
 
+/// Create `path` readable only by its owner. An existing file is never replaced:
+/// it may be the only copy of a witness key.
 fn write_secret_file(path: &Path, content: &str) -> Result<(), String> {
-    fs::write(path, content).map_err(|e| format!("write key file: {e}"))?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("chmod 0600: {e}"))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => {
+            format!("{} already exists; not overwriting it", path.display())
+        }
+        _ => format!("write key file: {e}"),
+    })?;
+    file.write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| {
+            let _ = fs::remove_file(path);
+            format!("write key file: {e}")
+        })
+}
+
+/// Replace `path` in one step, so a crash leaves the old content or the new,
+/// never part of either.
+fn replace_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    // Replace the file a symlink points to, not the link.
+    let target = match fs::canonicalize(path) {
+        Ok(target) => target,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) => return Err(e),
+    };
+    let mut temp = target.clone().into_os_string();
+    temp.push(format!(".tmp-{}", std::process::id()));
+    let temp = PathBuf::from(temp);
+    let written = (|| {
+        // Not `create_new`: a crash can leave this name behind, and a restarted
+        // container often gets the same process id.
+        let mut file = fs::File::create(&temp)?;
+        if let Ok(existing) = fs::metadata(&target) {
+            file.set_permissions(existing.permissions())?;
+        }
+        file.write_all(content)?;
+        file.sync_all()?;
+        fs::rename(&temp, &target)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+        return written;
+    }
+    #[cfg(unix)]
+    if let Some(parent) = target.parent() {
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        fs::File::open(parent)?.sync_all()?;
     }
     Ok(())
 }
@@ -277,28 +338,40 @@ fn sign_log_receipts(
     Ok(receipts)
 }
 
-fn handle_http_connection(mut stream: TcpStream, witness: &WitnessKey, state_path: Option<&Path>) {
-    let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
-    });
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).is_err() {
-        return;
-    }
-    let parts: Vec<&str> = request_line.split_whitespace().collect();
-    if parts.len() < 2 {
-        let _ = write_http(&mut stream, 400, r#"{"error":"bad request"}"#);
-        return;
-    }
-    let (method, path) = (parts[0], parts[1]);
+/// Reads from a client until `deadline`, however slowly the bytes arrive.
+struct DeadlineReader {
+    stream: TcpStream,
+    deadline: Instant,
+}
 
-    let mut content_length: usize = 0;
+impl Read for DeadlineReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
+
+/// The method, path and `Content-Length` of a request, or `None` if its head is
+/// malformed, incomplete or over [`MAX_HTTP_HEAD`].
+fn read_head(reader: &mut impl BufRead) -> Option<(String, String, usize)> {
+    let mut head = reader.take(MAX_HTTP_HEAD);
+    let mut request_line = String::new();
+    head.read_line(&mut request_line).ok()?;
+    let mut parts = request_line.split_whitespace();
+    let (method, path) = (parts.next()?.to_owned(), parts.next()?.to_owned());
+    let mut content_length = 0;
     loop {
         let mut line = String::new();
-        if reader.read_line(&mut line).is_err() || line == "\r\n" || line == "\n" || line.is_empty()
-        {
-            break;
+        head.read_line(&mut line).ok()?;
+        if line == "\r\n" || line == "\n" {
+            return Some((method, path, content_length));
+        }
+        if !line.ends_with('\n') {
+            return None;
         }
         if let Some((name, val)) = line.split_once(':') {
             if name.eq_ignore_ascii_case("content-length") {
@@ -306,8 +379,27 @@ fn handle_http_connection(mut stream: TcpStream, witness: &WitnessKey, state_pat
             }
         }
     }
+}
 
-    match (method, path) {
+/// `state` is locked while a log is checked, recorded and signed, so two requests
+/// cannot both be first to show a branch.
+fn handle_http_connection(mut stream: TcpStream, witness: &WitnessKey, state: &Mutex<PathBuf>) {
+    let Ok(read_half) = stream.try_clone() else {
+        return;
+    };
+    if stream.set_write_timeout(Some(REQUEST_TIMEOUT)).is_err() {
+        return;
+    }
+    let mut reader = BufReader::new(DeadlineReader {
+        stream: read_half,
+        deadline: Instant::now() + REQUEST_TIMEOUT,
+    });
+    let Some((method, path, content_length)) = read_head(&mut reader) else {
+        let _ = write_http(&mut stream, 400, r#"{"error":"bad request"}"#);
+        return;
+    };
+
+    match (method.as_str(), path.as_str()) {
         ("GET", "/key") => {
             let body = serde_json::json!({ "witness": witness.public.as_str() }).to_string();
             let _ = write_http(&mut stream, 200, &body);
@@ -321,12 +413,18 @@ fn handle_http_connection(mut stream: TcpStream, witness: &WitnessKey, state_pat
                 );
                 return;
             }
-            let mut body = vec![0u8; content_length];
-            if reader.read_exact(&mut body).is_err() {
+            // Grown as bytes arrive, so a claimed length alone reserves no memory.
+            let mut body = Vec::new();
+            let read = reader.take(content_length as u64).read_to_end(&mut body);
+            if read.is_err() || body.len() != content_length {
                 let _ = write_http(&mut stream, 400, r#"{"error":"truncated body"}"#);
                 return;
             }
-            match sign_log_receipts(witness, &body, state_path, now_unix()) {
+            let signed = {
+                let state_path = state.lock().unwrap_or_else(|e| e.into_inner());
+                sign_log_receipts(witness, &body, Some(&state_path), now_unix())
+            };
+            match signed {
                 Ok(receipts) => {
                     let resp = serde_json::to_string(&receipts).unwrap_or_else(|_| "[]".into());
                     let _ = write_http(&mut stream, 200, &resp);
@@ -421,6 +519,12 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            if state.is_none() {
+                eprintln!(
+                    "warning: no --state, so a fork of a log this witness signed before \
+                     is not detected"
+                );
+            }
             match sign_log_receipts(
                 &witness,
                 &log_raw,
@@ -468,6 +572,15 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            // A mistyped path would otherwise look like a witness with no history.
+            if !state.exists() {
+                eprintln!("creating new, empty state at {}", state.display());
+            }
+            // Find unusable state now, not on the first request.
+            if let Err(e) = StoredState::load(&state).and_then(|s| s.save(&state)) {
+                eprintln!("{}: {e}", state.display());
+                return ExitCode::from(2);
+            }
             let listener = match TcpListener::bind(&bind) {
                 Ok(l) => l,
                 Err(e) => {
@@ -475,14 +588,57 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            // The bound address, not the requested one: `--bind 127.0.0.1:0` picks a port.
+            let addr = listener.local_addr().map_or(bind, |a| a.to_string());
             eprintln!(
-                "keygraft-witness listening on http://{bind} (witness: {})",
+                "keygraft-witness listening on http://{addr} (witness: {})",
                 witness.public.as_str()
             );
-            for stream in listener.incoming().flatten() {
-                handle_http_connection(stream, &witness, state.as_deref());
-            }
+            let state = Mutex::new(state);
+            std::thread::scope(|scope| {
+                for _ in 0..WORKERS {
+                    scope.spawn(|| loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => handle_http_connection(stream, &witness, &state),
+                            // Out of file descriptors, for example: do not spin.
+                            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                        }
+                    });
+                }
+            });
             ExitCode::SUCCESS
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A client that keeps sending a little must not extend its time.
+    #[test]
+    fn a_slow_client_is_cut_off_at_the_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let sender = std::thread::spawn(move || {
+            for _ in 0..40 {
+                if client.write_all(b"x").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let start = Instant::now();
+        let mut reader = DeadlineReader {
+            stream,
+            deadline: start + Duration::from_millis(300),
+        };
+        let mut received = Vec::new();
+        assert!(reader.read_to_end(&mut received).is_err());
+        assert!(!received.is_empty());
+        assert!(start.elapsed() < Duration::from_millis(1500));
+        drop(reader);
+        sender.join().unwrap();
     }
 }
