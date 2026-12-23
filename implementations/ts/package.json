@@ -1,19 +1,38 @@
 {
-  "name": "ts",
-  "module": "index.ts",
+  "name": "keygraft",
+  "version": "0.2.0",
+  "description": "Verify post-quantum did:key identity logs: key binding, rotation, recovery and revocation",
+  "keywords": ["did", "did-key", "post-quantum", "ml-dsa", "identity", "key-rotation"],
+  "license": "Apache-2.0 OR MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/beardthelion/keygraft.git",
+    "directory": "implementations/ts"
+  },
   "type": "module",
-  "private": true,
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "LICENSE-*"],
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "scripts": {
-    "typecheck": "bun check"
-  },
-  "devDependencies": {
-    "@types/bun": "latest"
-  },
-  "peerDependencies": {
-    "typescript": "^7"
+    "build": "rm -rf dist && tsc",
+    "test": "node --test test/*.test.mjs",
+    "prepack": "npm run build && cp ../../LICENSE-* ."
   },
   "dependencies": {
-    "@noble/curves": "^2.4.0",
-    "@noble/post-quantum": "^0.7.1"
+    "@noble/curves": "^2.5.2",
+    "@noble/hashes": "^2.5.1",
+    "@noble/post-quantum": "^0.8.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
   }
 }

@@ -79,7 +79,7 @@ cargo run -p keygraft-check -- --bin implementations/ts/keygraft-ts.ts --vectors
 - `crates/keygraft-cli`: `keygraft` CLI (`init`, `bind`, `rotate`, `recover`, `revoke`, `verify`, `policy-eval`) with `--json` output and stable exit codes.
 - `crates/keygraft-witness`: reference ML-DSA-65 witness (`init`, `sign`, and minimal `serve` HTTP/1.1 server) with first-seen fork protection, kept in a state file.
 - `crates/keygraft-check`: language-agnostic conformance harness grading any implementation against `vectors/v0/` and `vectors/v1/` by spec clause ID.
-- `implementations/ts`: independent TypeScript/Bun verifier (`@noble/post-quantum` + `@noble/curves`) passing all `v0` and `v1` conformance vectors.
+- `implementations/ts`: independent TypeScript verifier library for browsers, Node and Bun (`@noble/post-quantum` + `@noble/curves`), passing all `v0` and `v1` conformance vectors. See its [README](implementations/ts/README.md).
 
 ## Used by
 

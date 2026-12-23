@@ -1,5 +1,7 @@
 /target
 node_modules/
+/implementations/ts/dist/
+/implementations/ts/LICENSE-*
 **/*.rs.bk
 *.pdb
 .env
