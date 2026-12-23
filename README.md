@@ -4,7 +4,7 @@
 
 An Ed25519 `did:key` signs a binding record that links it to an ML-DSA-65 key and commits to a SHA-256 hash of the next key set (plus an optional offline recovery commitment in `v: 1`). If that record is anchored before Ed25519 breaks, the identity can keep rotating, recovering, and verifying afterward. If it is not, nothing in this project can save it, and the spec says so.
 
-Status: **v0.2.0**, published on crates.io (`pqpolicy`, `keygraft`, `keygraft-cli`, `keygraft-witness`), integrated in production in [Twigpine/node](https://github.com/Twigpine/node), with independent Rust and TypeScript verifiers both passing `vectors/v0` and `vectors/v1` with 0 failures.
+Status: **v0.2**, published on crates.io (`pqpolicy`, `keygraft`, `keygraft-cli`, `keygraft-witness`), integrated in [Twigpine/node](https://github.com/Twigpine/node), with independent Rust and TypeScript verifiers both passing `vectors/v0` and `vectors/v1` with 0 failures.
 
 ## Install
 
@@ -53,6 +53,16 @@ keygraft-witness sign \
   --out "$TMP/receipts.json"
 ```
 
+Or run it as a server (`GET /key`, `POST /receipt`):
+
+```bash
+keygraft-witness serve \
+  --key "$TMP/witness.json" \
+  --state "$TMP/witness-state.json"
+```
+
+The state file is the witness's memory of what it has signed. If it is lost, or left out of `sign`, the witness cannot detect a fork of an earlier log. `serve` requires it. A state file is locked while in use (`<state>.lock`), so a second witness process on the same machine refuses to start with it.
+
 Run the conformance checker against both `vectors/v0` and `vectors/v1` (Rust or TypeScript verifier):
 
 ```bash
@@ -67,11 +77,11 @@ cargo run -p keygraft-check -- --bin implementations/ts/keygraft-ts.ts --vectors
 - `crates/pqpolicy`: standalone, `#![forbid(unsafe_code)]`, zero-crypto threshold evaluator (`k`, `min_q`, `allow`, `classical_cutoff`) plus an OpenSSH 10.6 hybrid signer adapter (`ssh-mldsa44-ed25519`).
 - `crates/keygraft`: core library with a strict JSON/JCS parser, multicodec key/signature registry (`Ed25519`, `ML-DSA-44/65/87`, `P-256`, `secp256k1`), `v: 0` & `v: 1` (offline recovery) log verifier, witness receipts, `adapter` boundary, and pluggable `CryptoBackend` (`aws-lc-rs` default, optional `backend-rustcrypto` for cross-backend verification).
 - `crates/keygraft-cli`: `keygraft` CLI (`init`, `bind`, `rotate`, `recover`, `revoke`, `verify`, `policy-eval`) with `--json` output and stable exit codes.
-- `crates/keygraft-witness`: reference ML-DSA-65 witness (`init`, `sign`, and minimal `serve` HTTP/1.1 server) with first-seen fork protection.
+- `crates/keygraft-witness`: reference ML-DSA-65 witness (`init`, `sign`, and minimal `serve` HTTP/1.1 server) with first-seen fork protection, kept in a state file.
 - `crates/keygraft-check`: language-agnostic conformance harness grading any implementation against `vectors/v0/` and `vectors/v1/` by spec clause ID.
 - `implementations/ts`: independent TypeScript/Bun verifier (`@noble/post-quantum` + `@noble/curves`) passing all `v0` and `v1` conformance vectors.
 
-## Used in production
+## Used by
 
 - **[Twigpine/node](https://github.com/Twigpine/node)**: decentralized Git forge using `keygraft` for post-quantum `did:key` binding/rotation/revocation, CLI ML-DSA-65 request signing, RFC 9421 node authentication, and gossipsub log replication.
 

@@ -1150,11 +1150,11 @@ fn save_state(path: &Path, state: &InMemoryState) -> Result<(), CliFailure> {
     let mut forked = state.forked_identities().cloned().collect::<Vec<_>>();
     forked.sort();
     let file = StateFile { first_seen, forked };
-    fs::write(
+    atomic_write(
         path,
-        serde_json::to_vec_pretty(&file).expect("state serializes"),
+        &serde_json::to_vec_pretty(&file).expect("state serializes"),
+        false,
     )
-    .map_err(io_usage)
 }
 
 fn unix_now() -> u64 {

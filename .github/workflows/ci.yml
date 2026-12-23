@@ -30,7 +30,21 @@ jobs:
       - name: Test workspace (all features, cross-backend)
         run: cargo test --workspace --all-features
 
-      - name: Run conformance checker (vectors/v0)
+      - name: Build workspace
+        run: cargo build --workspace
+
+      - name: Run conformance checker (Rust, vectors/v0 and vectors/v1)
         run: |
-          cargo build --workspace
           cargo run -p keygraft-check -- --bin target/debug/keygraft --vectors vectors/v0
+          cargo run -p keygraft-check -- --bin target/debug/keygraft --vectors vectors/v1
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install TypeScript verifier dependencies
+        run: bun install --frozen-lockfile
+        working-directory: implementations/ts
+
+      - name: Run conformance checker (TypeScript, vectors/v0 and vectors/v1)
+        run: |
+          cargo run -p keygraft-check -- --bin implementations/ts/keygraft-ts.ts --vectors vectors/v0
+          cargo run -p keygraft-check -- --bin implementations/ts/keygraft-ts.ts --vectors vectors/v1

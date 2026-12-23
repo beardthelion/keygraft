@@ -383,6 +383,36 @@ fn failed_verification_does_not_create_or_update_state_file() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// A hard link to the old state file shows whether it was rewritten in place,
+/// which a crash could leave half done.
+#[test]
+fn verify_replaces_the_state_file_instead_of_rewriting_it() {
+    let dir = tempdir("replace-state");
+    run_ok(
+        &dir,
+        &["init", "--keys", "keys.json", "--next-keys", "next.json"],
+    );
+    run_ok(
+        &dir,
+        &[
+            "bind",
+            "--keys",
+            "keys.json",
+            "--next-keys",
+            "next.json",
+            "--log",
+            "log.json",
+        ],
+    );
+    let empty = r#"{"first_seen":[],"forked":[]}"#;
+    fs::write(dir.join("state.json"), empty).unwrap();
+    fs::hard_link(dir.join("state.json"), dir.join("old.json")).unwrap();
+    run_ok(&dir, &["verify", "log.json", "--state", "state.json"]);
+    assert_eq!(fs::read_to_string(dir.join("old.json")).unwrap(), empty);
+    assert_ne!(fs::read_to_string(dir.join("state.json")).unwrap(), empty);
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[test]
 fn mutation_commands_support_json_output() {
     let dir = tempdir("mutation-json");
