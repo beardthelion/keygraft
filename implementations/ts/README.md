@@ -37,9 +37,9 @@ A valid log says which keys belong to an identity. Check that `identity.did` is 
 
 ### Keep the state
 
-Two valid logs can exist for one identity, for example if someone breaks its Ed25519 key. The verifier can only notice this if it remembers what it saw first. Save the state after every call, including failed ones, and pass it to the next call.
+Two valid logs can exist for one identity, for example if someone breaks its Ed25519 key. Someone can also give you an old copy of a log, from before a key was revoked. The verifier can only notice these if it remembers what it saw before, and then throws `KG_FORK` or `KG_STALE`. Save the state after every call, including failed ones, and pass it to the next call.
 
-You can pass `null` instead, but then a forged rival log is accepted. The state has the same format as the file used by `keygraft verify --state`.
+You can pass `null` instead, but then a forged or outdated log is accepted. The state has the same format as the file used by `keygraft verify --state`.
 
 ### Require witnesses
 
@@ -50,9 +50,11 @@ verifyLog(log, state, {
   receipts,                   // array of strings, from the witnesses
   witnesses: ["uEhk..."],     // the witness keys you trust
   anchorThreshold: 1,         // how many of them must have signed
-  classicalCutoff: 1893456000 // once passed, only receipts dated before it count
+  classicalCutoff: 1893456000 // see below
 });
 ```
+
+After `classicalCutoff`, an identity needs at least one receipt for its first record, even without `anchorThreshold`. Only receipts dated before the cutoff count, and only from witnesses with a quantum-resistant key.
 
 All times are Unix seconds, not milliseconds. The other options are `now`, `disabledAlgorithms` and `maxRecordVersion`.
 

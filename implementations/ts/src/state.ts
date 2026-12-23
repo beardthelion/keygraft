@@ -7,7 +7,7 @@ export interface VerifierStateJson {
 }
 
 /**
- * The records a verifier has accepted, which is how it notices a fork.
+ * The records a verifier has accepted, which is how it notices a fork or an outdated log.
  *
  * `verifyLog` updates it. Store it after every call, including one that throws
  * `KG_FORK`: `JSON.stringify(state)` to save, `VerifierState.fromJSON` to load.

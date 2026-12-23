@@ -9,13 +9,17 @@ import { VerifierState } from "./state.js";
 const MAX_RECORDS = 1024;
 
 export interface VerifyOptions {
-  /** Witness receipts, each one a JSON envelope. Only read when `anchorThreshold` is above 0. */
+  /** Witness receipts, each one a JSON envelope. Only read when an anchor is needed. */
   receipts?: readonly string[];
   /** The witness keys you trust, as multibase strings. */
   witnesses?: readonly string[];
   /** How many trusted witnesses must have signed both the first and the latest record. Default 0. */
   anchorThreshold?: number;
-  /** Once this time has passed, receipts dated at or after it no longer count. Unix seconds. */
+  /**
+   * When classical signatures stop counting, in Unix seconds. Once it has passed, the first record
+   * needs at least one receipt from a trusted witness, and a receipt only counts if it is dated
+   * before the cutoff and signed with a quantum-resistant key.
+   */
   classicalCutoff?: number | null;
   /** The current time in Unix seconds. Defaults to the system clock. */
   now?: number;
@@ -32,7 +36,7 @@ export interface VerifyResult {
   /** The commitment to the next key set, or null if the identity is revoked. */
   next: string | null;
   revoked: boolean;
-  /** True if `anchorThreshold` was above 0 and enough trusted witnesses signed. */
+  /** True if an anchor was needed and trusted witnesses signed both the first and the latest record. */
   anchored: boolean;
 }
 
@@ -145,41 +149,46 @@ function checkNext(record: LogRecord, keys: PublicKey[], previous: LogRecord): v
   }
 }
 
+/** Returns whether trusted witnesses signed both the first and the latest record. */
 function checkAnchors(first: LogRecord, latest: LogRecord, options: Checked): boolean {
-  if (options.anchorThreshold === 0) return false;
+  const { anchorThreshold, classicalCutoff } = options;
+  const cutoff = classicalCutoff !== null && options.now >= classicalCutoff ? classicalCutoff : null;
+  // Past the cutoff the binding's Ed25519 signature proves nothing by itself.
+  const firstThreshold = cutoff === null ? anchorThreshold : Math.max(anchorThreshold, 1);
+  if (firstThreshold === 0) return false;
   const trusted = new Set(options.witnesses.map((key) => parsePublicKey(key).multibase));
   const seen = new Map<LogRecord, Set<string>>([[first, new Set()], [latest, new Set()]]);
-  const cutoffPassed = options.classicalCutoff !== null && options.now >= options.classicalCutoff;
   for (const raw of options.receipts) {
     const receipt = parseReceipt(raw);
     const record = [first, latest].find(({ id, seq }) => id === receipt.id && seq === receipt.seq);
     // Anyone can write a receipt, so ones that do not count are skipped, not errors.
     if (!record || receipt.did !== first.did) continue;
     if (receipt.witness !== receipt.signature.key || !trusted.has(receipt.witness)) continue;
-    if (cutoffPassed && receipt.time >= options.classicalCutoff!) continue;
+    // A receipt from a classical key could have been forged and backdated.
+    if (cutoff !== null && (receipt.time >= cutoff || !parsePublicKey(receipt.witness).quantumResistant)) continue;
     const key = supportedKey(receipt.witness, options.disabled);
     verifySignature(key, receipt.message, decodeSignature(key.algorithm, receipt.signature.sig));
     seen.get(record)!.add(receipt.witness);
   }
-  if (![...seen.values()].every((witnesses) => witnesses.size >= options.anchorThreshold)) {
+  if (seen.get(first)!.size < firstThreshold || seen.get(latest)!.size < anchorThreshold) {
     throw new KeygraftError("KG_NOT_ANCHORED", "not enough receipts from trusted witnesses");
   }
-  return true;
+  return seen.get(latest)!.size > 0;
 }
 
 /**
  * Verifies an identity's log and returns its current keys.
  *
- * Throws a `KeygraftError` if the log is not valid. Forks are detected by
- * comparing with `state`; passing `null` turns that off, so a rival log for an
- * identity you already know would be accepted.
+ * Throws a `KeygraftError` if the log is not valid. Forked and outdated logs are
+ * detected by comparing with `state`. Passing `null` turns that off, so a rival
+ * log, or one that leaves out a revocation you have seen, would be accepted.
  *
  * @param log The records in order, each one a JSON envelope.
  */
 export function verifyLog(log: readonly string[], state: VerifierState | null, options: VerifyOptions = {}): VerifyResult {
   if (!isStringArray(log)) throw new TypeError("log must be an array of strings");
   if (state !== null && !(state instanceof VerifierState)) {
-    throw new TypeError("state must be a VerifierState, or null to skip fork detection");
+    throw new TypeError("state must be a VerifierState, or null to skip fork and stale-log detection");
   }
   const checked = checkOptions(options);
   if (log.length === 0 || log.length > MAX_RECORDS) {
@@ -204,6 +213,10 @@ export function verifyLog(log: readonly string[], state: VerifierState | null, o
   });
 
   const latest = entries[entries.length - 1]!;
+  // Accepted logs are whole, so knowing any later record means knowing the next one.
+  if (state?.firstSeen(did, latest.record.seq + 1) !== undefined) {
+    throw new KeygraftError("KG_STALE", "the log ends before a record that was already accepted");
+  }
   const anchored = checkAnchors(first, latest.record, checked);
   for (const { record } of entries) state?.remember(did, record.seq, record.id);
   const revoked = latest.record.type === "revocation";

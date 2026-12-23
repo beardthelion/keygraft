@@ -441,6 +441,44 @@ fn forked_identity_rejects_branch_logs_after_fork() {
 }
 
 #[test]
+fn log_that_leaves_out_seen_records_is_stale() {
+    let (did, log, _) = lifecycle_log();
+    let refs = log.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let mut state = InMemoryState::new();
+    let mut check = |len: usize| {
+        verify_log(
+            &refs[..len],
+            &[],
+            Some(&mut state),
+            300,
+            &VerifierConfig::default(),
+            &backend(),
+        )
+        .map(|output| output.revoked())
+        .map_err(|error| error.code())
+    };
+    assert_eq!(check(1), Ok(false));
+    assert_eq!(check(log.len()), Ok(true));
+    for len in 1..log.len() {
+        assert_eq!(check(len), Err(ErrorCode::Stale));
+    }
+    assert_eq!(check(log.len()), Ok(true));
+    assert!(!state.is_forked(&did));
+}
+
+#[test]
+fn anchor_is_required_from_the_moment_of_the_cutoff() {
+    let (_, log, _) = lifecycle_log();
+    let config = VerifierConfig {
+        classical_cutoff: Some(300),
+        ..VerifierConfig::default()
+    };
+    let check = |now| verify_log(&[log[0].as_slice()], &[], None, now, &config, &backend());
+    assert!(!check(299).unwrap().anchored());
+    assert_eq!(check(300).unwrap_err().code(), ErrorCode::NotAnchored);
+}
+
+#[test]
 fn first_seen_state_is_not_anchor_evidence() {
     let k0 = keyset(60);
     let k1 = keyset(61);

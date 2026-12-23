@@ -10,6 +10,7 @@ export type ErrorCode =
   | "KG_BAD_COMMITMENT"
   | "KG_AFTER_REVOCATION"
   | "KG_FORK"
+  | "KG_STALE"
   | "KG_NOT_ANCHORED"
   | "KG_POLICY_INVALID"
   | "KG_POLICY_UNMET";

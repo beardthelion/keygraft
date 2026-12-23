@@ -124,6 +124,35 @@ test("state survives serialization", () => {
   rejects("KG_FORK", [b], VerifierState.fromJSON(JSON.stringify(restored)));
 });
 
+test("rejects a log that leaves out records it has seen", () => {
+  for (const next of [f.rotation(b), f.revocation(b)]) {
+    const state = new VerifierState();
+    verifyLog([b], state);
+    verifyLog([b, next], state);
+    const saved = JSON.stringify(state);
+    rejects("KG_STALE", [b], state);
+    rejects("KG_STALE", [b], VerifierState.fromJSON(saved));
+    assert.equal(JSON.stringify(state), saved);
+    verifyLog([b, next], state);
+    rejects("KG_FORK", [f.binding({ created: 9 })], state);
+    assert.equal(state.isForked(f.did), true);
+  }
+});
+
+test("a passed cutoff needs a quantum-resistant receipt for the first record", () => {
+  const r = f.rotation(b);
+  const options = { witnesses: [witness.id], classicalCutoff: 50, now: 50 };
+  const classical = f.edKey(7);
+  assert.equal(verifyLog([b], null, { ...options, now: 49 }).anchored, false);
+  rejects("KG_NOT_ANCHORED", [b], null, options);
+  rejects("KG_NOT_ANCHORED", [b, r], null, { ...options, receipts: [f.receipt(r, witness, 49)] });
+  assert.equal(verifyLog([b], null, { ...options, receipts: [f.receipt(b, witness, 49)] }).anchored, true);
+  assert.equal(verifyLog([b, r], null, { ...options, receipts: [f.receipt(b, witness, 49)] }).anchored, false);
+  const trusting = { ...options, witnesses: [classical.id], receipts: [f.receipt(b, classical, 49)] };
+  rejects("KG_NOT_ANCHORED", [b], null, trusting);
+  assert.equal(verifyLog([b], null, { ...trusting, anchorThreshold: 1, now: 49 }).anchored, true);
+});
+
 test("a rejected log leaves the state unchanged", () => {
   const state = new VerifierState();
   rejects("KG_BAD_CHAIN", [b, f.rotation(b, { seq: 2 })], state);

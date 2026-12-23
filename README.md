@@ -4,7 +4,7 @@
 
 An Ed25519 `did:key` signs a binding record that links it to an ML-DSA-65 key and commits to a SHA-256 hash of the next key set (plus an optional offline recovery commitment in `v: 1`). If that record is anchored before Ed25519 breaks, the identity can keep rotating, recovering, and verifying afterward. If it is not, nothing in this project can save it, and the spec says so.
 
-Status: **v0.2**, published on crates.io (`pqpolicy`, `keygraft`, `keygraft-cli`, `keygraft-witness`), integrated in [Twigpine/node](https://github.com/Twigpine/node), with independent Rust and TypeScript verifiers both passing `vectors/v0` and `vectors/v1` with 0 failures.
+Status: **v0.3**, published on crates.io (`pqpolicy`, `keygraft`, `keygraft-cli`, `keygraft-witness`), integrated in [Twigpine/node](https://github.com/Twigpine/node), with independent Rust and TypeScript verifiers both passing `vectors/v0` and `vectors/v1` with 0 failures.
 
 ## Install
 
@@ -99,7 +99,7 @@ A `did:key` *is* the public key. Swapping signature algorithms for new artifacts
 ## Docs
 
 - [docs/IDEA.md](docs/IDEA.md): the problem, who needs it, prior art.
-- [docs/SPEC.md](docs/SPEC.md): v0.2 spec with clause IDs (`KG-1` through `KG-40`).
+- [docs/SPEC.md](docs/SPEC.md): v0.3 spec with clause IDs (`KG-1` through `KG-43`).
 
 ## License
 

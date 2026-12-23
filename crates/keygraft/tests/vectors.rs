@@ -200,7 +200,7 @@ fn validate_manifest(root: &Path) {
     let clause_range = if manifest_version == 0 {
         1..=36
     } else {
-        37..=40
+        37..=43
     };
     for index in clause_range {
         let clause = format!("KG-{index}");
@@ -281,10 +281,10 @@ fn verify_vectors_agree_across_backends(version: u64, minimum_count: usize) {
 
 #[test]
 fn v0_verify_vectors_agree_across_backends() {
-    verify_vectors_agree_across_backends(0, 32);
+    verify_vectors_agree_across_backends(0, 37);
 }
 
 #[test]
 fn v1_verify_vectors_agree_across_backends() {
-    verify_vectors_agree_across_backends(1, 9);
+    verify_vectors_agree_across_backends(1, 22);
 }
