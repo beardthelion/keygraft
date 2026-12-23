@@ -1,6 +1,6 @@
 [package]
 name = "keygraft-cli"
-version = "0.2.0"
+version = "0.2.1"
 description = "CLI for keygraft post-quantum did:key binding, pre-rotation, recovery, and verification"
 edition.workspace = true
 rust-version.workspace = true
