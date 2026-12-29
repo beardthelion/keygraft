@@ -175,6 +175,17 @@ pub fn verify_log(
 
         let record_id = record.envelope.record_id().as_str();
         if let Some(state) = state.as_deref_mut() {
+            // Whoever breaks Ed25519 can sign a rival binding. Past the cutoff it must be
+            // anchored to count as a fork, or anyone could lock out the real identity.
+            if index == 0
+                && config.classical_cutoff.is_some_and(|cutoff| now >= cutoff)
+                && state
+                    .first_seen(&body.did, 0)
+                    .is_some_and(|seen| seen != record_id)
+            {
+                let binding = &record.envelope;
+                check_anchors(receipt_bytes, binding, binding, now, config, backend)?;
+            }
             forked |=
                 check_state_record(state, &mut pending_state, &body.did, body.seq, record_id)?;
         }

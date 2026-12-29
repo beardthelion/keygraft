@@ -21,13 +21,14 @@
 
 Fields:
 
-- `kind`: `verify`, `policy`, or `fork`.
+- `kind`: `verify`, `policy`, `fork`, or `forked-branch`.
 - `expect`: `valid` or the exact `KG_*` error code.
 - `output`: optional, with `expect: "valid"`. Each field listed must equal the same field in the target's JSON output, for example `"output": {"revoked": true, "current_keys": [], "next": null}`.
 - `clauses`: spec clauses exercised by the vector.
 - `log` and `receipts`: envelope JSON encoded as strings. Keeping envelopes as strings preserves whitespace, duplicate keys, and other non-canonical byte sequences needed by negative vectors.
 - `policy`, `signers`, and `now`: inputs for `kind: "policy"`.
-- `first_log` and `rival_log`: inputs for `kind: "fork"`.
+- `first_log` and `rival_log`: inputs for `kind: "fork"`. The first log is verified without `receipts` and with default settings, as if before the cutoff. `receipts` and `config` apply from the rival log on.
+- `revisit_log` and `rival_expect`: extra inputs for `kind: "forked-branch"`. The rival log must fail with `rival_expect` (`KG_FORK` if absent), and `expect` is the result of then verifying `revisit_log`.
 - `disabled_algorithms`: registered algorithms the target verifier does not implement. This is how `KG_UNSUPPORTED_ALG` is tested while allowing full implementations to support optional ML-DSA parameter sets.
 
 Run the reference implementation:

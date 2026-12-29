@@ -1,8 +1,8 @@
 # keygraft spec, draft v0.4
 
-Date: 2026-12-29. Status: draft v0.4. v0 and v1 records remain valid, and the record format has not changed. v0.3 added verifier rules for outdated logs and for the classical cutoff. v0.4 defines the output for a revoked identity. Deferred items are marked DEFERRED.
+Date: 2026-12-29. Status: draft v0.4. v0 and v1 records remain valid, and the record format has not changed. v0.3 added verifier rules for outdated logs and for the classical cutoff. v0.4 defines the output for a revoked identity and limits which rival bindings count as a fork after the classical cutoff. Deferred items are marked DEFERRED.
 
-Each normative clause starts with an ID like [KG-12]. KG-1 through KG-36 are frozen from v0. KG-37 through KG-40 are appended by v0.2, KG-41 through KG-43 by v0.3, and KG-44 by v0.4. They keep those numbers wherever they appear in the document. The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174.
+Each normative clause starts with an ID like [KG-12]. KG-1 through KG-36 are frozen from v0. KG-37 through KG-40 are appended by v0.2, KG-41 through KG-43 by v0.3, and KG-44 and KG-45 by v0.4. They keep those numbers wherever they appear in the document. The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174.
 
 ## 1. Terminology
 
@@ -152,6 +152,8 @@ A fork is two different valid records with the same `did` and `seq`. Cryptograph
 
 [KG-24] A verifier that keeps state MUST remember the first valid record id it accepted for each (did, seq). On meeting a different valid record for the same pair it MUST report KG_FORK, MUST mark the identity as forked, and MUST NOT switch to the new branch silently.
 
+[KG-45] Once the classical cutoff has passed, a binding that conflicts with the remembered one counts as a fork under [KG-24] only if it meets [KG-43] itself. Otherwise the verifier MUST fail with KG_NOT_ANCHORED and MUST NOT change its state. Whoever breaks Ed25519 can sign a rival binding for any identity, and could otherwise get every identity marked as forked. A conflict at `seq` 1 or later is always a fork, because it takes a QR signature or the preimage of a commitment.
+
 [KG-25] For a forked identity, a verifier MUST NOT accept new artifacts under keys that exist only on one branch after the fork point, unless an operator-supplied policy names the branch to follow. It MAY keep accepting artifacts valid under the last state both branches share.
 
 [KG-41] A verifier that keeps state MUST reject a valid log that ends before the highest `seq` it has accepted for that did, with KG_STALE. Otherwise anyone could hide a rotation or a revocation by presenting an older copy of the log. It MUST check for a fork first, so that a shorter rival log is reported as KG_FORK. A stale log MUST NOT change the stored state.
@@ -176,7 +178,7 @@ This is the weak point and it has no complete fix.
 
 Say Ed25519 is broken on some day D. An attacker can now sign anything as any Ed25519 key.
 
-- If the owner published a binding before D and a verifier saw it (or holds a pre-D anchor for it), the attacker cannot rotate: they do not know a preimage of the commitment, and they cannot forge the ML-DSA signature. The attacker's best move is a rival `seq` 0 binding for the same did, signed with the forged Ed25519 key and an attacker ML-DSA key. A verifier with the real binding sees a fork and rejects it. This works.
+- If the owner published a binding before D and a verifier saw it (or holds a pre-D anchor for it), the attacker cannot rotate: they do not know a preimage of the commitment, and they cannot forge the ML-DSA signature. The attacker's best move is a rival `seq` 0 binding for the same did, signed with the forged Ed25519 key and an attacker ML-DSA key. A verifier with the real binding rejects it, as a fork before the cutoff and as not anchored after it [KG-45]. This works.
 - If the owner published a binding before D but a verifier first meets this identity after D with no anchor evidence, the verifier sees two valid `seq` 0 bindings and nothing to choose between them. Honest and rival are indistinguishable by cryptography. The verifier needs anchors dated before D, or must decline to trust.
 - If the owner never published a binding before D, the identity is lost for any verifier that has no prior state. keygraft cannot fix that. It is why the project asks owners to bind early.
 
@@ -308,6 +310,7 @@ Resolved for v0.3:
 
 Resolved for v0.4:
 1. Revoked identities: the output has no current keys and no `next` commitment (section 5.4).
+2. Forks after the classical cutoff: a rival binding needs an anchor dated before the cutoff to count as a fork (section 8).
 
 Deferred after v0.4:
 1. Witness network operation, discovery, and external anchoring for pre-existing identities (section 8).

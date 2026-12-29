@@ -115,6 +115,43 @@ test("detects a fork and remembers it", () => {
   assert.equal(state.isForked(f.did), true);
 });
 
+test("a rival binding without an early anchor is not a fork after the cutoff", () => {
+  const rival = f.binding({}, [f.first[0], other]);
+  const after = (...receipts) => ({ ...anchor, classicalCutoff: 50, now: 50, receipts });
+  const fresh = () => {
+    const state = new VerifierState();
+    verifyLog([b], state);
+    return state;
+  };
+  const useless = [
+    [],
+    [f.receipt(rival, witness, 50)],
+    [f.receipt(rival, other, 10)],
+    [f.receipt(b, witness, 10)],
+  ];
+  for (const receipts of useless) {
+    const state = fresh();
+    const saved = JSON.stringify(state);
+    rejects("KG_NOT_ANCHORED", [rival], state, after(...receipts));
+    assert.equal(JSON.stringify(state), saved);
+    assert.equal(verifyLog([b], state, after(f.receipt(b, witness, 10))).anchored, true);
+  }
+
+  let state = fresh();
+  rejects("KG_FORK", [rival], state, after(f.receipt(rival, witness, 10)));
+  assert.equal(state.isForked(f.did), true);
+
+  state = fresh();
+  rejects("KG_FORK", [rival], state, { ...after(), now: 49 });
+  assert.equal(state.isForked(f.did), true);
+
+  // Forking a later record takes a quantum-resistant key, so it needs no anchor to count.
+  state = new VerifierState();
+  verifyLog([b, f.rotation(b)], state);
+  rejects("KG_FORK", [b, f.rotation(b, { created: 3 })], state, after());
+  assert.equal(state.isForked(f.did), true);
+});
+
 test("state survives serialization", () => {
   const state = new VerifierState();
   verifyLog([b, f.rotation(b)], state);

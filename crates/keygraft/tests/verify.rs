@@ -401,6 +401,72 @@ fn forked_valid_binding_is_detected_from_state() {
 }
 
 #[test]
+fn rival_binding_needs_an_early_anchor_to_fork_after_the_cutoff() {
+    let root = test_key(Algorithm::Ed25519, 80);
+    let did = did_for_ed(&root);
+    let honest_keys = keyset_with_ed(&root, 81);
+    let next = keyset(82);
+    let (body, honest) = binding(&honest_keys, &next.strings(), 10);
+    let honest_id = id_for_body(&body);
+    let (body, rival) = binding(&keyset_with_ed(&root, 83), &next.strings(), 10);
+    let rival_id = id_for_body(&body);
+    let witness = test_key(Algorithm::MlDsa65, 84);
+    let stranger = test_key(Algorithm::MlDsa65, 85);
+    let config = VerifierConfig {
+        classical_cutoff: Some(200),
+        trusted_witnesses: vec![witness.public.multibase().to_owned()],
+        ..VerifierConfig::default()
+    };
+    let check = |log: &[&[u8]], receipts: &[Vec<u8>], state: &mut InMemoryState, now| {
+        let receipts: Vec<_> = receipts.iter().map(Vec::as_slice).collect();
+        verify_log(log, &receipts, Some(state), now, &config, &backend())
+            .map(|output| output.forked())
+            .map_err(|error| error.code())
+    };
+    let seen = |log: &[&[u8]]| {
+        let mut state = InMemoryState::new();
+        assert_eq!(check(log, &[], &mut state, 100), Ok(false));
+        state
+    };
+    let honest_receipt = receipt_envelope(&witness, &did, 0, &honest_id, 100);
+
+    for receipts in [
+        vec![],
+        vec![receipt_envelope(&witness, &did, 0, &rival_id, 200)],
+        vec![receipt_envelope(&stranger, &did, 0, &rival_id, 100)],
+        vec![honest_receipt.clone()],
+    ] {
+        let mut state = seen(&[&honest]);
+        let result = check(&[&rival], &receipts, &mut state, 200);
+        assert_eq!(result, Err(ErrorCode::NotAnchored));
+        assert!(!state.is_forked(&did));
+        let result = check(
+            &[&honest],
+            std::slice::from_ref(&honest_receipt),
+            &mut state,
+            300,
+        );
+        assert_eq!(result, Ok(false));
+    }
+
+    let anchored_rival = [receipt_envelope(&witness, &did, 0, &rival_id, 100)];
+    for (receipts, now) in [(&anchored_rival[..], 300), (&[][..], 199)] {
+        let mut state = seen(&[&honest]);
+        let result = check(&[&rival], receipts, &mut state, now);
+        assert_eq!(result, Err(ErrorCode::Fork));
+        assert!(state.is_forked(&did));
+    }
+
+    // Forking a later record takes a quantum-resistant key, so it needs no anchor to count.
+    let (_, rotation1) = rotation(&next, &did, 1, &honest_id, &keyset(86).strings(), 11);
+    let (_, rotation2) = rotation(&next, &did, 1, &honest_id, &keyset(87).strings(), 11);
+    let mut state = seen(&[&honest, &rotation1]);
+    let result = check(&[&honest, &rotation2], &[], &mut state, 300);
+    assert_eq!(result, Err(ErrorCode::Fork));
+    assert!(state.is_forked(&did));
+}
+
+#[test]
 fn forked_identity_rejects_branch_logs_after_fork() {
     let shared_ed = test_key(Algorithm::Ed25519, 90);
     let first = keyset_with_ed(&shared_ed, 91);

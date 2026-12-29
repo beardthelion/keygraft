@@ -71,6 +71,13 @@
         "valid-revocation-after-cutoff",
         "valid-rotation-after-cutoff"
       ]
+    },
+    "KG-45": {
+      "coverage": "vector",
+      "vectors": [
+        "valid-after-unanchored-rival",
+        "fork-anchored-rival-after-cutoff"
+      ]
     }
   }
 }
