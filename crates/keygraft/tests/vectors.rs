@@ -145,12 +145,34 @@ fn fork_outcome(
     let (config, disabled) = config(vector, spec_version);
     let backend = FilteringBackend { inner, disabled };
     let first_refs = first.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let receipts = strings(vector, "receipts");
+    let receipt_refs = receipts.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let rival_refs = rival.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let mut state = InMemoryState::new();
-    if verify_log(&first_refs, &[], Some(&mut state), 1000, &config, &backend).is_err() {
+    let first_config = VerifierConfig {
+        max_record_version: spec_version,
+        ..VerifierConfig::default()
+    };
+    if verify_log(
+        &first_refs,
+        &[],
+        Some(&mut state),
+        1000,
+        &first_config,
+        &backend,
+    )
+    .is_err()
+    {
         return "first branch invalid".to_owned();
     }
-    match verify_log(&rival_refs, &[], Some(&mut state), 1000, &config, &backend) {
+    match verify_log(
+        &rival_refs,
+        &receipt_refs,
+        Some(&mut state),
+        1000,
+        &config,
+        &backend,
+    ) {
         Ok(_) => "valid".to_owned(),
         Err(error) => error.code().as_str().to_owned(),
     }
@@ -164,23 +186,49 @@ fn forked_branch_outcome(
     let first = strings(vector, "first_log");
     let rival = strings(vector, "rival_log");
     let revisit = strings(vector, "revisit_log");
+    let rival_expect = vector
+        .get("rival_expect")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("KG_FORK");
     let (config, disabled) = config(vector, spec_version);
     let backend = FilteringBackend { inner, disabled };
     let first_refs = first.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let receipts = strings(vector, "receipts");
+    let receipt_refs = receipts.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let rival_refs = rival.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let revisit_refs = revisit.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let mut state = InMemoryState::new();
-    if verify_log(&first_refs, &[], Some(&mut state), 1000, &config, &backend).is_err() {
+    let first_config = VerifierConfig {
+        max_record_version: spec_version,
+        ..VerifierConfig::default()
+    };
+    if verify_log(
+        &first_refs,
+        &[],
+        Some(&mut state),
+        1000,
+        &first_config,
+        &backend,
+    )
+    .is_err()
+    {
         return "first branch invalid".to_owned();
     }
-    match verify_log(&rival_refs, &[], Some(&mut state), 1000, &config, &backend) {
-        Err(error) if error.code() == keygraft::ErrorCode::Fork => {}
+    match verify_log(
+        &rival_refs,
+        &receipt_refs,
+        Some(&mut state),
+        1000,
+        &config,
+        &backend,
+    ) {
+        Err(error) if error.code().as_str() == rival_expect => {}
         Err(error) => return format!("rival failed with {}", error.code().as_str()),
         Ok(_) => return "rival branch accepted".to_owned(),
     }
     match verify_log(
         &revisit_refs,
-        &[],
+        &receipt_refs,
         Some(&mut state),
         1000,
         &config,
@@ -214,7 +262,7 @@ fn validate_manifest(root: &Path) {
     let clause_range = if manifest_version == 0 {
         1..=36
     } else {
-        37..=44
+        37..=45
     };
     for index in clause_range {
         let clause = format!("KG-{index}");

@@ -33,6 +33,8 @@ struct Vector {
     #[serde(default)]
     rival_log: Vec<String>,
     #[serde(default)]
+    rival_expect: Option<String>,
+    #[serde(default)]
     revisit_log: Vec<String>,
     #[serde(default)]
     config: VectorConfig,
@@ -174,7 +176,7 @@ fn validate_manifest(manifest: &Manifest, vectors: &[Vector]) -> Result<(), Stri
     let clause_range = if manifest.version == 0 {
         1..=36
     } else {
-        37..=44
+        37..=45
     };
     let mut by_name = BTreeMap::new();
     for vector in vectors {
@@ -257,6 +259,12 @@ fn run_verify_vector(
         .arg("--max-record-version")
         .arg(spec_version.to_string())
         .arg("--json");
+    add_config(&mut command, vector, dir)?;
+    command_output(command, &vector.output)
+}
+
+/// Adds the vector's receipts and verifier settings to a `verify` command.
+fn add_config(command: &mut Command, vector: &Vector, dir: &Path) -> Result<(), String> {
     if !vector.receipts.is_empty() {
         let receipts = write_json_file(dir, "receipts.json", &json!(vector.receipts))?;
         command.arg("--receipts").arg(receipts);
@@ -273,7 +281,7 @@ fn run_verify_vector(
     for algorithm in &vector.config.disabled_algorithms {
         command.arg("--disable-alg").arg(algorithm);
     }
-    command_output(command, &vector.output)
+    Ok(())
 }
 
 fn run_policy_vector(binary: &Path, vector: &Vector, dir: &Path) -> Result<String, String> {
@@ -337,6 +345,7 @@ fn run_fork_vector(
         .arg("--max-record-version")
         .arg(spec_version.to_string())
         .arg("--json");
+    add_config(&mut command, vector, dir)?;
     command_output(command, &vector.output)
 }
 
@@ -374,9 +383,13 @@ fn run_forked_branch_vector(
         .arg("--max-record-version")
         .arg(spec_version.to_string())
         .arg("--json");
+    add_config(&mut command, vector, dir)?;
     let outcome = command_output(command, &serde_json::Map::new())?;
-    if outcome != "KG_FORK" {
-        return Err(format!("rival branch outcome was {outcome}, not KG_FORK"));
+    let expected = vector.rival_expect.as_deref().unwrap_or("KG_FORK");
+    if outcome != expected {
+        return Err(format!(
+            "rival branch outcome was {outcome}, not {expected}"
+        ));
     }
     let revisit = write_json_file(dir, "revisit.json", &json!(vector.revisit_log))?;
     let mut command = Command::new(binary);
@@ -388,6 +401,7 @@ fn run_forked_branch_vector(
         .arg("--max-record-version")
         .arg(spec_version.to_string())
         .arg("--json");
+    add_config(&mut command, vector, dir)?;
     command_output(command, &vector.output)
 }
 

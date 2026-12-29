@@ -18,7 +18,7 @@ function outcome(fn, expected) {
   }
 }
 
-for (const [version, count] of [[0, 47], [1, 26]]) {
+for (const [version, count] of [[0, 47], [1, 28]]) {
   const root = new URL(`../../../vectors/v${version}/`, import.meta.url);
   const vectors = ["positive", "negative"].flatMap((dir) =>
     readdirSync(new URL(`${dir}/`, root)).filter((name) => name.endsWith(".json"))
@@ -29,23 +29,24 @@ for (const [version, count] of [[0, 47], [1, 26]]) {
   for (const v of vectors) {
     test(`v${version} ${v.name}`, () => {
       const options = { maxRecordVersion: version };
+      const c = v.config ?? {};
+      const full = {
+        ...options, receipts: v.receipts ?? [], witnesses: c.witnesses ?? [],
+        anchorThreshold: c.anchor_threshold ?? 0, classicalCutoff: c.cutoff ?? null,
+        disabledAlgorithms: c.disabled_algorithms ?? [],
+      };
       let actual;
       if (v.kind === "policy") {
         actual = outcome(() => evaluatePolicy(v.policy, v.signers, v.now ?? 0));
       } else if (v.kind === "verify") {
-        const c = v.config ?? {};
-        actual = outcome(() => verifyLog(v.log, null, {
-          ...options, receipts: v.receipts ?? [], witnesses: c.witnesses ?? [],
-          anchorThreshold: c.anchor_threshold ?? 0, classicalCutoff: c.cutoff ?? null,
-          disabledAlgorithms: c.disabled_algorithms ?? [],
-        }), v.output);
+        actual = outcome(() => verifyLog(v.log, null, full), v.output);
       } else {
         const state = new VerifierState();
         verifyLog(v.first_log, state, options);
-        actual = outcome(() => verifyLog(v.rival_log, state, options));
+        actual = outcome(() => verifyLog(v.rival_log, state, full));
         if (v.kind === "forked-branch") {
-          assert.equal(actual, "KG_FORK");
-          actual = outcome(() => verifyLog(v.revisit_log, state, options));
+          assert.equal(actual, v.rival_expect ?? "KG_FORK");
+          actual = outcome(() => verifyLog(v.revisit_log, state, full));
         }
       }
       assert.equal(actual, v.expect);

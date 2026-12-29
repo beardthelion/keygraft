@@ -211,6 +211,11 @@ export function verifyLog(log: readonly string[], state: VerifierState | null, o
     checkSignatures(record, keys);
     const known = state?.firstSeen(did, record.seq);
     if (known !== undefined && known !== record.id) {
+      // Whoever breaks Ed25519 can sign a rival binding. Past the cutoff it must be
+      // anchored to count as a fork, or anyone could lock out the real identity.
+      if (i === 0 && checked.classicalCutoff !== null && checked.now >= checked.classicalCutoff) {
+        checkAnchors(record, record, checked);
+      }
       state!.markForked(did);
       throw new KeygraftError("KG_FORK", "a different valid record was seen before");
     }
