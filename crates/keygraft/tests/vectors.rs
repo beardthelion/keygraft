@@ -116,7 +116,21 @@ fn verify_outcome(
     let log_refs = log.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let receipt_refs = receipts.iter().map(Vec::as_slice).collect::<Vec<_>>();
     match verify_log(&log_refs, &receipt_refs, None, 1000, &config, &backend) {
-        Ok(_) => "valid".to_owned(),
+        Ok(output) => {
+            let actual = serde_json::json!({
+                "revoked": output.revoked(),
+                "current_keys": output
+                    .current_keys()
+                    .iter()
+                    .map(|key| key.multibase())
+                    .collect::<Vec<_>>(),
+                "next": output.next().map(|next| next.encoded()),
+            });
+            match vector.get("output") {
+                Some(expected) if *expected != actual => format!("valid with output {actual}"),
+                _ => "valid".to_owned(),
+            }
+        }
         Err(error) => error.code().as_str().to_owned(),
     }
 }
@@ -200,7 +214,7 @@ fn validate_manifest(root: &Path) {
     let clause_range = if manifest_version == 0 {
         1..=36
     } else {
-        37..=43
+        37..=44
     };
     for index in clause_range {
         let clause = format!("KG-{index}");

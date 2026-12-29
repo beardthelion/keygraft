@@ -37,10 +37,12 @@ pub struct VerifyOutput {
 }
 
 impl VerifyOutput {
+    /// The identity's current keys. Empty if it is revoked.
     pub fn current_keys(&self) -> &[PublicKey] {
         &self.current_keys
     }
 
+    /// The commitment to the next key set, or `None` if the identity is revoked.
     pub fn next(&self) -> Option<&Commitment> {
         self.next.as_ref()
     }
@@ -210,9 +212,13 @@ pub fn verify_log(
         }
     }
 
-    let next = if revoked { None } else { last.next.clone() };
+    let (current_keys, next) = if revoked {
+        (Vec::new(), None)
+    } else {
+        (last.keys.clone(), last.next.clone())
+    };
     Ok(VerifyOutput {
-        current_keys: last.keys.clone(),
+        current_keys,
         next,
         anchored,
         forked,

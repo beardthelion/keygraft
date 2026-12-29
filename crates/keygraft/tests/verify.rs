@@ -219,18 +219,23 @@ fn receipt_envelope(witness: &TestKey, did: &str, seq: u64, id: &str, time: u64)
 #[test]
 fn full_lifecycle_verifies_and_revokes() {
     let (_did, log, current) = lifecycle_log();
+    let before = verify_bytes(&log[..3], &[], &VerifierConfig::default()).unwrap();
+    assert!(!before.revoked());
+    assert_eq!(
+        before.current_keys()[0].multibase(),
+        current.ed.public.multibase()
+    );
+    assert_eq!(
+        before.current_keys()[1].multibase(),
+        current.pq.public.multibase()
+    );
+    assert!(before.next().is_some());
+
     let output = verify_bytes(&log, &[], &VerifierConfig::default()).unwrap();
     assert!(output.revoked());
     assert!(!output.forked());
     assert!(!output.anchored());
-    assert_eq!(
-        output.current_keys()[0].multibase(),
-        current.ed.public.multibase()
-    );
-    assert_eq!(
-        output.current_keys()[1].multibase(),
-        current.pq.public.multibase()
-    );
+    assert!(output.current_keys().is_empty());
     assert!(output.next().is_none());
 }
 

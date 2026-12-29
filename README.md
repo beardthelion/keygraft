@@ -99,7 +99,7 @@ A `did:key` *is* the public key. Swapping signature algorithms for new artifacts
 ## Docs
 
 - [docs/IDEA.md](docs/IDEA.md): the problem, who needs it, prior art.
-- [docs/SPEC.md](docs/SPEC.md): v0.3 spec with clause IDs (`KG-1` through `KG-43`).
+- [docs/SPEC.md](docs/SPEC.md): v0.4 draft spec with clause IDs (`KG-1` through `KG-44`).
 
 ## License
 

@@ -86,6 +86,7 @@ fn init_bind_rotate_revoke_verify_lifecycle() {
     let output: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(output["valid"], true);
     assert_eq!(output["revoked"], true);
+    assert_eq!(output["current_keys"], serde_json::json!([]));
     fs::remove_dir_all(dir).unwrap();
 }
 
