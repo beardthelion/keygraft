@@ -4,9 +4,13 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { evaluatePolicy, KeygraftError, VerifierState, verifyLog } from "keygraft";
 
-function outcome(fn) {
+function outcome(fn, expected) {
   try {
-    fn();
+    const result = fn();
+    if (expected) {
+      const { revoked, keys, next } = result;
+      assert.deepEqual({ revoked, current_keys: keys.map((key) => key.multibase), next }, expected);
+    }
     return "valid";
   } catch (err) {
     if (err instanceof KeygraftError) return err.code;
@@ -34,7 +38,7 @@ for (const [version, count] of [[0, 47], [1, 26]]) {
           ...options, receipts: v.receipts ?? [], witnesses: c.witnesses ?? [],
           anchorThreshold: c.anchor_threshold ?? 0, classicalCutoff: c.cutoff ?? null,
           disabledAlgorithms: c.disabled_algorithms ?? [],
-        }));
+        }), v.output);
       } else {
         const state = new VerifierState();
         verifyLog(v.first_log, state, options);

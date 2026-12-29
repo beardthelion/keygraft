@@ -254,3 +254,43 @@ fn checker_rejects_a_manifest_that_names_a_missing_vector() {
     assert!(stderr.contains("missing vector missing-vector"));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn checker_compares_the_expected_output() {
+    let dir = tempdir("output");
+    let target = compile_mock(&dir, "target", VERIFYING_MOCK);
+    let vectors = write_suite(&dir, &["valid-vector", "bad-vector"]);
+    let path = vectors.join("positive/valid.json");
+    let vector: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let run = |expected: serde_json::Value| {
+        let mut vector = vector.clone();
+        vector["output"] = expected;
+        fs::write(&path, serde_json::to_vec(&vector).unwrap()).unwrap();
+        let output = checker()
+            .arg("--bin")
+            .arg(&target)
+            .arg("--vectors")
+            .arg(&vectors)
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+        )
+    };
+
+    let matching = serde_json::json!({"revoked": false, "current_keys": [], "next": null});
+    let (code, stdout) = run(matching);
+    assert_eq!(code, Some(0), "{stdout}");
+
+    let (code, stdout) = run(serde_json::json!({"current_keys": ["uKey"]}));
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(stdout.contains("FAIL\tvalid-vector"));
+    assert!(stdout.contains(r#"current_keys is [], expected ["uKey"]"#));
+
+    // A field the target leaves out is a mismatch, even if null is expected.
+    let (code, stdout) = run(serde_json::json!({"absent": null}));
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(stdout.contains("absent is missing, expected null"));
+    fs::remove_dir_all(dir).unwrap();
+}

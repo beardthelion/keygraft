@@ -1,8 +1,8 @@
-# keygraft spec, draft v0.3
+# keygraft spec, draft v0.4
 
-Date: 2026-12-23. Status: draft v0.3. v0 and v1 records remain valid, and the record format has not changed. v0.3 adds verifier rules for outdated logs and for the classical cutoff. Deferred items are marked DEFERRED.
+Date: 2026-12-29. Status: draft v0.4. v0 and v1 records remain valid, and the record format has not changed. v0.3 added verifier rules for outdated logs and for the classical cutoff. v0.4 defines the output for a revoked identity. Deferred items are marked DEFERRED.
 
-Each normative clause starts with an ID like [KG-12]. KG-1 through KG-36 are frozen from v0. KG-37 through KG-40 are appended by v0.2, and KG-41 through KG-43 by v0.3. They keep those numbers wherever they appear in the document. The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174.
+Each normative clause starts with an ID like [KG-12]. KG-1 through KG-36 are frozen from v0. KG-37 through KG-40 are appended by v0.2, KG-41 through KG-43 by v0.3, and KG-44 by v0.4. They keep those numbers wherever they appear in the document. The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174.
 
 ## 1. Terminology
 
@@ -124,6 +124,8 @@ Extra fields: `keys`. No `next`.
 
 [KG-17] A revocation MUST be signed by every key in its `keys`, and `keys` MUST be either exactly the current key set, or a key set that satisfies the commitment check in section 5.2 against the previous record's `next`. After a revocation, a verifier MUST reject any further record for that identity and MUST fail any policy check that depends on it.
 
+[KG-44] For a revoked identity, a verifier MUST return an empty current key set and no `next` commitment. It MUST NOT return the keys that signed the revocation as current, so that a caller who does not check the revoked status has no key to trust.
+
 Note: ordinary changes to a key set (growing or shrinking) are rotations. Recovery is only for the committed recovery set.
 
 ## 6. Next-key commitment
@@ -194,7 +196,7 @@ Input: a list of envelopes, optional anchor evidence, verifier state (possibly e
 6. For each key in the current record's `keys`, find exactly one signature entry with that key. Reject if any key lacks a signature, if any signature has a key outside the set, or if any key appears twice. Verify each signature over domain plus JCS body using strict verification (Ed25519 per RFC 8032 with canonical S and small-order rejection, ML-DSA per FIPS 204). All MUST verify. One failure fails the record (KG_BAD_SIG).
 7. For each later record: check `seq` is previous plus 1 and `prev` equals the previous id. For a rotation, check the commitment of `keys` equals the previous `next` and the set has at least one QR key. For a recovery, check section 5.3. For a revocation, check section 5.4.
 8. Apply the fork rules, then the stale-log rule [KG-41], against verifier state (section 8).
-9. After the last record, if it is a revocation, return status revoked. Otherwise return the final key set and the `next` commitment.
+9. After the last record, if it is a revocation, return status revoked with no keys [KG-44]. Otherwise return the final key set and the `next` commitment.
 10. Evaluate anchors: if the configuration requires anchors, check that receipts for the binding id (and for the latest record id) meet the witness threshold as limited by [KG-42]. If the classical cutoff has passed, also apply [KG-43]. Set `anchored` if receipts that count cover both records. Then add each accepted record id to the state.
 11. Never return a partial result. Any error aborts verification with one error code.
 
@@ -304,7 +306,10 @@ Resolved for v0.3:
 1. Outdated logs: a verifier with state rejects a log that leaves out records it has accepted (section 8).
 2. Classical cutoff: once passed, the binding always needs an anchor dated before it, and only QR witnesses count (section 8).
 
-Deferred after v0.3:
+Resolved for v0.4:
+1. Revoked identities: the output has no current keys and no `next` commitment (section 5.4).
+
+Deferred after v0.4:
 1. Witness network operation, discovery, and external anchoring for pre-existing identities (section 8).
 2. Optional registry support for `SLH-DSA-SHA2-128s` (`0x1220`, added in `w3c-ccg/did-key-spec` #78) and helper conversion to/from `did:key:u...#vm` verification methods.
 3. Optional migration support for `P-256` and `secp256k1` `did:key:z...` root identifiers (currently [KG-1] restricts root DIDs to Ed25519).

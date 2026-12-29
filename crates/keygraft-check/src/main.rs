@@ -23,6 +23,8 @@ struct Vector {
     kind: String,
     expect: String,
     #[serde(default)]
+    output: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
     log: Vec<String>,
     #[serde(default)]
     receipts: Vec<String>,
@@ -172,7 +174,7 @@ fn validate_manifest(manifest: &Manifest, vectors: &[Vector]) -> Result<(), Stri
     let clause_range = if manifest.version == 0 {
         1..=36
     } else {
-        37..=43
+        37..=44
     };
     let mut by_name = BTreeMap::new();
     for vector in vectors {
@@ -271,7 +273,7 @@ fn run_verify_vector(
     for algorithm in &vector.config.disabled_algorithms {
         command.arg("--disable-alg").arg(algorithm);
     }
-    command_output(command)
+    command_output(command, &vector.output)
 }
 
 fn run_policy_vector(binary: &Path, vector: &Vector, dir: &Path) -> Result<String, String> {
@@ -298,7 +300,7 @@ fn run_policy_vector(binary: &Path, vector: &Vector, dir: &Path) -> Result<Strin
         .arg("--now")
         .arg(vector.now.unwrap_or(0).to_string())
         .arg("--json");
-    command_output(command)
+    command_output(command, &vector.output)
 }
 
 fn run_fork_vector(
@@ -335,7 +337,7 @@ fn run_fork_vector(
         .arg("--max-record-version")
         .arg(spec_version.to_string())
         .arg("--json");
-    command_output(command)
+    command_output(command, &vector.output)
 }
 
 fn run_forked_branch_vector(
@@ -363,18 +365,16 @@ fn run_forked_branch_vector(
         ));
     }
     let rival = write_json_file(dir, "rival.json", &json!(vector.rival_log))?;
-    let outcome = command_output({
-        let mut command = Command::new(binary);
-        command
-            .arg("verify")
-            .arg(&rival)
-            .arg("--state")
-            .arg(&state)
-            .arg("--max-record-version")
-            .arg(spec_version.to_string())
-            .arg("--json");
-        command
-    })?;
+    let mut command = Command::new(binary);
+    command
+        .arg("verify")
+        .arg(&rival)
+        .arg("--state")
+        .arg(&state)
+        .arg("--max-record-version")
+        .arg(spec_version.to_string())
+        .arg("--json");
+    let outcome = command_output(command, &serde_json::Map::new())?;
     if outcome != "KG_FORK" {
         return Err(format!("rival branch outcome was {outcome}, not KG_FORK"));
     }
@@ -388,7 +388,7 @@ fn run_forked_branch_vector(
         .arg("--max-record-version")
         .arg(spec_version.to_string())
         .arg("--json");
-    command_output(command)
+    command_output(command, &vector.output)
 }
 
 fn write_json_file(dir: &Path, name: &str, value: &serde_json::Value) -> Result<PathBuf, String> {
@@ -401,7 +401,10 @@ fn write_json_file(dir: &Path, name: &str, value: &serde_json::Value) -> Result<
     Ok(path)
 }
 
-fn command_output(mut command: Command) -> Result<String, String> {
+fn command_output(
+    mut command: Command,
+    expected: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, String> {
     let output = command.output().map_err(|err| err.to_string())?;
     let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|err| {
         format!(
@@ -410,11 +413,17 @@ fn command_output(mut command: Command) -> Result<String, String> {
         )
     })?;
     if output.status.success() {
-        if stdout.get("valid").and_then(serde_json::Value::as_bool) == Some(true) {
-            Ok("valid".to_owned())
-        } else {
-            Err("exit 0 without valid=true".into())
+        if stdout.get("valid").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err("exit 0 without valid=true".into());
         }
+        for (field, value) in expected {
+            let actual = stdout.get(field);
+            if actual != Some(value) {
+                let actual = actual.map_or("missing".to_owned(), ToString::to_string);
+                return Err(format!("{field} is {actual}, expected {value}"));
+            }
+        }
+        Ok("valid".to_owned())
     } else if output.status.code() == Some(1) {
         stdout
             .get("error_code")

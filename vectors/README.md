@@ -23,6 +23,7 @@ Fields:
 
 - `kind`: `verify`, `policy`, or `fork`.
 - `expect`: `valid` or the exact `KG_*` error code.
+- `output`: optional, with `expect: "valid"`. Each field listed must equal the same field in the target's JSON output, for example `"output": {"revoked": true, "current_keys": [], "next": null}`.
 - `clauses`: spec clauses exercised by the vector.
 - `log` and `receipts`: envelope JSON encoded as strings. Keeping envelopes as strings preserves whitespace, duplicate keys, and other non-canonical byte sequences needed by negative vectors.
 - `policy`, `signers`, and `now`: inputs for `kind: "policy"`.

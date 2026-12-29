@@ -64,6 +64,13 @@
         "notanchored-cutoff-without-threshold",
         "valid-cutoff-without-threshold"
       ]
+    },
+    "KG-44": {
+      "coverage": "vector",
+      "vectors": [
+        "valid-revocation-after-cutoff",
+        "valid-rotation-after-cutoff"
+      ]
     }
   }
 }
